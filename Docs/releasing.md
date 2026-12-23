@@ -1,0 +1,27 @@
+<!-- Modified by f1owerain for iPhone-skydive. See CHANGELOG.md. -->
+# 从公开源码构建和验证
+
+## 本地构建
+
+在 Apple 芯片 Mac 上使用 Xcode 27、iOS 27 SDK、Python 3、Git、XcodeGen、ripgrep、Rustup 和 Cargo。在仓库根目录先执行 python3 Scripts/codex-preflight.py，再执行 bash Scripts/build-macos.sh。脚本会准备依赖并校验未签名的真机安装包。构建时无需 Apple 签名证书。
+
+以下脚本供开发者在合适的环境中运行。
+
+- python3 Scripts/test-support.py 检查离线诊断分析。
+- python3 Scripts/test-bootstrap.py 检查原生依赖补丁。
+- bash Scripts/test-session-options.sh 检查四档提示词、偏好保存和快捷指令状态。
+- bash Scripts/test-support-log.sh 检查本地日志的轮转、过期、筛选和导出。
+- bash Scripts/test-live.sh 检查输入、手势和回执。
+- bash Scripts/test-login.sh 使用模拟响应验证授权和会话处理。
+
+## 使用 GitHub Actions
+
+1. 在自己的公开 Fork 中打开 Actions，根据提示启用工作流。
+2. 选择 Build Skydive in Simplified Chinese，点 Run workflow，选择 main 分支并勾选确认。工作流只使用标准 xcode-27 运行器，不会自动发布。
+3. 完成后从 Artifacts 下载 Skydive-zh-Hans-unsigned，解压检查 IPA 和 SHA256SUMS。短期构建产物会过期，已发布的版本请在 Releases 中获取。
+
+## 发布检查
+
+确认主程序与实时活动扩展的版本一致。用 python3 Scripts/check-shadowrocket.py 后接安装包路径检查归档。保留许可证和依赖声明。只发布未签名 IPA 与对应的校验文件。勿上传个人签名包、描述文件、密钥、配对记录、开发者镜像、日志或账号资料。
+
+真机仍需本地签名、配对与共享授权。构建通过无法验证不同账号的服务权限、实际网络、系统跳转和触控效果。

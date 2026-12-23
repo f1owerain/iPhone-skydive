@@ -1,0 +1,72 @@
+--- a/Rust/DeviceHubFFI/src/protocol.rs
++++ b/Rust/DeviceHubFFI/src/protocol.rs
+@@ -469,5 +469,5 @@
+             let cancellation = cancellation.ok_or_else(|| PublicFailure::new(
+                 "invalid_state", "png_input", false, "Missing owned cancellation channel."))?;
+-            run_png_input_probe(&readiness, &mut adapter, &mut handshake, &emitter,
++            run_parkable(&readiness, &mut adapter, &mut handshake, &emitter,
+                                 controls, cancellation).await
+         }
+@@ -831,4 +831,6 @@
+ // Phone Probe: PNG capture and authenticated input share one owned session.
+ // The capture future is retained while input is serviced, never restarted by a tap.
++include!("cellular-restart.rs");
++
+ async fn run_png_input_probe(
+     readiness: &DeveloperReady,
+@@ -836,5 +838,6 @@
+     handshake: &mut RsdHandshake,
+     emitter: &EventEmitter,
+-    mut controls: ControlGate,
++    controls: &mut ControlGate,
++    park: &mut tokio::sync::watch::Receiver<bool>,
+     mut cancellation: tokio::sync::watch::Receiver<bool>,
+ ) -> Result<(), PublicFailure> {
+@@ -921,4 +924,5 @@
+     tokio::pin!(launches);
+     let result = 'probe: loop {
++        if *park.borrow() { break 'probe Ok(()); }
+         if repair_input {
+             // Only rebuild services on this authenticated tunnel. Never replay an
+@@ -937,4 +941,5 @@
+                 biased;
+                 _ = cancellation.changed() => break 'probe Ok(()),
++                _ = park.changed() => break 'probe Ok(()),
+                 result = tokio::time::timeout(Duration::from_secs(3), repair) => {
+                     if let Ok(Some(new)) = result {
+@@ -973,4 +978,5 @@
+                 biased;
+                 _ = cancellation.changed() => break 'probe Ok(()),
++                _ = park.changed() => break 'probe Ok(()),
+                 result = repair => if let Err(failure) = result { break 'probe Err(failure); },
+             }
+@@ -1005,4 +1011,5 @@
+                 biased;
+                 _ = cancellation.changed() => break 'probe Ok(()),
++                _ = park.changed() => break 'probe Ok(()),
+                 (monitor, ready) = &mut foreground => {
+                     foreground.set(monitor.next_change());
+@@ -1012,4 +1019,5 @@
+                 _ = &mut launches, if !input_suspended => unreachable!("launch worker never completes"),
+                 command = controls.receive() => {
++                    if *park.borrow() { break 'probe Ok(()); }
+                     let Some(command) = command else {
+                         break 'probe Err(PublicFailure::new("control_channel_closed",
+@@ -1048,4 +1056,5 @@
+                         biased;
+                         _ = cancellation.changed() => break 'probe Ok(()),
++                        _ = park.changed() => break 'probe Ok(()),
+                         read = read_live_geometry(&mut display_info, &mut orientation) => read,
+                     };
+@@ -1078,4 +1087,5 @@
+                     // Drain the in-progress read without publishing pre-switch pixels.
+                     if let Some((screenshot, dimensions)) = frame.filter(|_| !invalidated && foreground_ready) {
++                        if *park.borrow() { break 'probe Ok(()); }
+                         if let Err(failure) = publish_probe_screenshot(emitter, screenshot, dimensions, &after) {
+                             break 'probe Err(failure);
+@@ -1120,4 +1130,5 @@
+         }
+     };
++    if *park.borrow() { controls.suspend_input(); }
+     if let Some(touch) = touch.as_mut() {
+         let _ = tokio::time::timeout(INPUT_CLEANUP_TIMEOUT,

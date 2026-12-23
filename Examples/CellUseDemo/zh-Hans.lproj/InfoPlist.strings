@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "Skydive 使用视频组件共享屏幕，屏幕共享无需摄像头。你可以拒绝摄像头访问。";
+"NSMicrophoneUsageDescription" = "实时会话期间，Skydive 会将你的语音发送给 OpenAI。";
+"NSLocalNetworkUsageDescription" = "Skydive 通过本地网络查找并配对这台 iPhone，以便你用语音控制手机。";

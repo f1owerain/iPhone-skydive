@@ -1,0 +1,24 @@
+name: DiscoveryCheck
+options:
+  deploymentTarget:
+    iOS: "27.0"
+targets:
+  PhoneChecks:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [DiscoveryTests.swift]
+    info:
+      path: Generated/Info.plist
+      properties:
+        DiscoveryAppID: $(PROBE_BUNDLE_ID)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID).phonechecks
+        DEVELOPMENT_TEAM: $(PROBE_TEAM)
+schemes:
+  PhoneChecks:
+    build:
+      targets:
+        PhoneChecks: [test]
+    test:
+      targets: [PhoneChecks]

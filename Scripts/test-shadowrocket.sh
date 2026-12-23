@@ -1,0 +1,98 @@
+#!/bin/bash
+# Run the production external-route controller against a deterministic phone.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+src=Sources/CellUseTunnel
+sed -e '/^#if os(iOS)$/d' -e '/^#endif$/d' -e '/^@preconcurrency import NetworkExtension$/d' \
+    "$src/ShadowrocketConnection.swift" > "$tmp/Controller.swift"
+cat > "$tmp/Tests.swift" <<'SWIFT'
+import Foundation
+public enum NEVPNStatus { case connected, disconnected }
+@MainActor enum ExistingLocalRoute {
+    typealias Route = Int
+    static var active: Set<UInt32> = []
+    static var verified: Route?
+    static func current() -> Route? { verified }
+    static func verify() async -> Route? { verified }
+    static func activeTunnels() throws -> Set<UInt32> { active }
+}
+
+@main struct Checks {
+    @MainActor static func main() async throws {
+        var launches = 0
+        var prompts = 0
+        var foreground = true
+        let connection = ShadowrocketConnection(active: { foreground }, open: { url in
+            precondition(url.absoluteString == "shadowrocket://connect")
+            launches += 1
+            ExistingLocalRoute.verified = 2
+            return true
+        })
+        @MainActor func allow() async -> Bool { prompts += 1; return true }
+        ExistingLocalRoute.verified = 1
+        try await connection.connect(confirmSwitch: allow)
+        precondition(launches == 0 && prompts == 0 && connection.status == .connected)
+        ExistingLocalRoute.verified = nil
+        precondition(connection.status == .disconnected)
+        try await connection.connect(confirmSwitch: allow)
+        precondition(launches == 1 && prompts == 0 && connection.status == .connected)
+        connection.disconnect()
+        precondition(connection.status == .disconnected && ExistingLocalRoute.verified == 2)
+        let recovered = try await connection.recoverInterruptedStart()
+        precondition(!recovered && launches == 1)
+        ExistingLocalRoute.verified = nil
+        ExistingLocalRoute.active = [4]
+        do {
+            try await connection.connect { false }
+            fatalError("overrode a refusal")
+        } catch is CancellationError {}
+        precondition(launches == 1)
+        do {
+            try await connection.connect {
+                ExistingLocalRoute.active = [4, 6]
+                return true
+            }
+            fatalError("reused a stale decision")
+        } catch TunnelError.configurationInUse {}
+        precondition(launches == 1)
+        try await connection.connect(confirmSwitch: allow)
+        precondition(prompts == 1 && launches == 2)
+        foreground = false
+        do {
+            try await connection.connect(confirmSwitch: allow)
+            fatalError("unexpected background launch")
+        } catch is CancellationError {}
+        precondition(launches == 2)
+        foreground = true
+        var waits = 0
+        var untilReady = 2
+        try await ShadowrocketHandoff.connect(
+            candidates: { [] }, confirm: { fatalError() }, active: { foreground },
+            open: { _ in foreground = false; return true },
+            verify: {
+                precondition(foreground)
+                untilReady -= 1
+                return untilReady == 0
+            }, pause: { waits += 1; foreground = waits >= 3 })
+        precondition(waits == 3)
+        for accepted in [true, false] {
+            var count = 0
+            do {
+                try await ShadowrocketHandoff.connect(
+                    candidates: { [] }, confirm: { fatalError() }, active: { true },
+                    open: { _ in count += 1; return accepted },
+                    verify: { false }, pause: {})
+                fatalError("URL acceptance was confused with a working route")
+            } catch ShadowrocketHandoff.Failure.unavailable { precondition(!accepted) }
+              catch ShadowrocketHandoff.Failure.noLoopback { precondition(accepted) }
+            precondition(count == 1)
+        }
+        print("Shadowrocket route reuse, single launch, consent, foreground, timeout and disconnect checks passed")
+    }
+}
+SWIFT
+swiftc -swift-version 6 "$src/TunnelConfiguration.swift" "$src/VPNRoutePolicy.swift" \
+    "$tmp/Controller.swift" "$tmp/Tests.swift" -o "$tmp/Tests"
+"$tmp/Tests"

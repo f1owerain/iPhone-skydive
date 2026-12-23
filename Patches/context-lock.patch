@@ -1,0 +1,28 @@
+--- a/Rust/Cargo.lock
++++ b/Rust/Cargo.lock
+@@ -275,6 +275,7 @@
+ dependencies = [
+  "crc32fast",
+  "ed25519-dalek",
++ "ictl-ax",
+  "idevice",
+  "plist",
+  "serde",
+@@ -508,6 +509,17 @@
+ checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+ dependencies = [
+  "digest",
++]
++
++[[package]]
++name = "ictl-ax"
++version = "0.5.1"
++dependencies = [
++ "idevice",
++ "plist",
++ "thiserror",
++ "tokio",
++ "tracing",
+ ]
+ 
+ [[package]]

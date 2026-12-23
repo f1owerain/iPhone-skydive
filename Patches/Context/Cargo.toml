@@ -1,0 +1,17 @@
+[package]
+name = "ictl-ax"
+version = "0.5.1"
+edition = "2024"
+license = "MIT"
+publish = false
+repository = "https://github.com/Derrors/iphone-control"
+[dependencies]
+idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["dvt"] }
+plist = "1"
+tokio = { version = "1", features = ["rt", "sync", "io-util", "macros", "time"] }
+thiserror = "2"
+tracing = "0.1"
+
+# Standalone tests need the same feature set that DeviceHub supplies in the app.
+[dev-dependencies]
+idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stream", "mobile_image_mounter", "tss"] }

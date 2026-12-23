@@ -1,0 +1,5 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
+// Copy to Local.xcconfig on the Mac. This file is gitignored.
+PROBE_BUNDLE_ID = com.skyphone.rockettrial
+PROBE_TEAM =
+SKYPHONE_REVIEW_CODE =

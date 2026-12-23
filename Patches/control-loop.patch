@@ -1,0 +1,203 @@
+--- a/Rust/DeviceHubFFI/src/protocol.rs
++++ b/Rust/DeviceHubFFI/src/protocol.rs
+@@ -245,6 +245,8 @@
+     }
+ }
+ 
++include!("foreground.rs");
++
+ // Phone Probe: PNG capture and authenticated input share one owned session.
+ // The capture future is retained while input is serviced, never restarted by a tap.
+ async fn run_png_input_probe(
+@@ -265,7 +267,7 @@
+         IndigoHidClient::connect_rsd(adapter, handshake)).await?;
+     let mut orientation = stage(INPUT_TIMEOUT, orientation_service_connection_failed(),
+         OrientationServiceClient::connect_rsd(adapter, handshake)).await?;
+-    let keyboard_service_id = stage(INPUT_TIMEOUT, input_service_connection_failed(),
++    let mut keyboard_service_id = stage(INPUT_TIMEOUT, input_service_connection_failed(),
+         universal_hid.create_keyboard_service(&KeyboardServiceConfiguration::default())).await?;
+     tokio::time::sleep(Duration::from_millis(300)).await;
+     let mut screen = None;
+@@ -285,8 +287,53 @@
+     let mut cleanup = InputCleanupState::default();
+     let mut reopen_geometry = None;
+     let mut capture_failures = 0;
++    let foreground = Foreground {
++        adapter: adapter.clone(),
++        port: handshake.services.get(ictl_ax::SERVICE).map(|service| service.port),
++        channel: None, last: None, failures: 0,
++    }.next_change();
++    tokio::pin!(foreground);
++    let mut foreground_ready = true;
++    let mut repair_input = false;
++    let mut repairs = 0;
++    let mut refresh_surface = false;
+     let mut next_capture = tokio::time::Instant::now();
+     let result = 'probe: loop {
++        if repair_input {
++            // Only rebuild services on this authenticated tunnel. Never replay an
++            // uncertain command. Limit consecutive repairs, even on a flapping link.
++            if repairs >= 3 { break 'probe Err(input_service_connection_failed()); }
++            repairs += 1;
++            let repair = async {
++                let mut hid = UniversalHidServiceClient::connect_rsd(adapter, handshake).await.ok()?;
++                let buttons = IndigoHidClient::connect_rsd(adapter, handshake).await.ok()?;
++                let keyboard = hid.create_keyboard_service(&KeyboardServiceConfiguration::default()).await.ok()?;
++                tokio::time::sleep(Duration::from_millis(300)).await;
++                let surface = open_probe_touch(&mut hid, &display).await.ok()?;
++                Some((hid, buttons, keyboard, surface))
++            };
++            tokio::select! {
++                biased;
++                _ = cancellation.changed() => break 'probe Ok(()),
++                result = tokio::time::timeout(Duration::from_secs(3), repair) => {
++                    if let Ok(Some(new)) = result {
++                        (universal_hid, indigo_hid, keyboard_service_id, touch) = new;
++                        cleanup = InputCleanupState::default();
++                        repair_input = false;
++                        refresh_surface = false;
++                    } else {
++                        continue;
++                    }
++                }
++            }
++        }
++        if refresh_surface {
++            touch = match open_probe_touch(&mut universal_hid, &display).await {
++                Ok(surface) => surface,
++                Err(failure) => break 'probe Err(failure),
++            };
++            refresh_surface = false;
++        }
+         if let Some(reader) = reopen_geometry.take() {
+             let repair = async {
+                 match reader {
+@@ -325,11 +372,18 @@
+             tokio::time::timeout(Duration::from_secs(2), attempt).await
+                 .unwrap_or_else(|_| Err(screenshot_service_connection_failed()))
+         };
++        let mut invalidated = false;
++        let mut drained = false;
+         tokio::pin!(capture);
+         loop {
+             tokio::select! {
+                 biased;
+                 _ = cancellation.changed() => break 'probe Ok(()),
++                (monitor, ready) = &mut foreground => {
++                    foreground.set(monitor.next_change());
++                    foreground_ready = ready;
++                    invalidated = true;
++                }
+                 command = controls.receive() => {
+                     let Some(command) = command else {
+                         break 'probe Err(PublicFailure::new("control_channel_closed",
+@@ -343,25 +397,24 @@
+                     if input_suspended && !matches!(command, ControlCommand::ReleaseAllInput) {
+                         continue;
+                     }
+-                    let command = match (touch.as_mut(), command) {
+-                        (Some(touch), ControlCommand::Touch(intent)) => {
+-                            if let Err(failure) = touch.deliver(&mut universal_hid, intent).await {
+-                                break 'probe Err(failure);
++                    let delivery = async {
++                        match (touch.as_mut(), command) {
++                            (Some(touch), ControlCommand::Touch(intent)) => touch.deliver(&mut universal_hid, intent).await,
++                            (surface, other) => {
++                                if matches!(other, ControlCommand::ReleaseAllInput) {
++                                    if let Some(touch) = surface {
++                                        touch.send(&mut universal_hid, TouchEvent::Cancel).await?;
++                                    }
++                                }
++                                handle_control_command(other, None, 0, &mut universal_hid,
++                                    keyboard_service_id, &mut indigo_hid, &mut orientation, &mut cleanup).await
+                             }
+-                            continue;
+                         }
+-                        (Some(touch), ControlCommand::ReleaseAllInput) => {
+-                            if let Err(failure) = touch.send(&mut universal_hid, TouchEvent::Cancel).await {
+-                                break 'probe Err(failure);
+-                            }
+-                            ControlCommand::ReleaseAllInput
+-                        }
+-                        (_, command) => command,
+                     };
+-                    if let Err(failure) = handle_control_command(command, None, 0,
+-                        &mut universal_hid, keyboard_service_id, &mut indigo_hid,
+-                        &mut orientation, &mut cleanup).await {
+-                        break 'probe Err(failure);
++                    match tokio::time::timeout(Duration::from_secs(2), delivery).await {
++                        Ok(Ok(())) => { repairs = 0; continue; }
++                        Ok(Err(failure)) if !failure.retryable => break 'probe Err(failure),
++                        _ => { repair_input = true; invalidated = true; }
+                     }
+                 }
+                 outcome = &mut capture => {
+@@ -395,7 +448,8 @@
+                         }
+ 
+                     };
+-                    if let Some((screenshot, dimensions)) = frame {
++                    // Drain the in-progress read without publishing pre-switch pixels.
++                    if let Some((screenshot, dimensions)) = frame.filter(|_| !invalidated && foreground_ready) {
+                         if let Err(failure) = publish_probe_screenshot(emitter, screenshot, dimensions, &after) {
+                             break 'probe Err(failure);
+                         }
+@@ -406,33 +460,32 @@
+                             }
+                             input_suspended = false;
+                         }
+-                    } else if controls.suspend_input() {
+-                        input_suspended = true;
+-                        if let Err(failure) = emitter.input_suspended() {
+-                            break 'probe Err(failure);
+-                        }
+-                        if let Some(touch) = touch.as_mut() {
+-                            if let Err(failure) = touch.send(&mut universal_hid, TouchEvent::Cancel).await {
+-                                break 'probe Err(failure);
+-                            }
+-                        }
+-                        if let Err(failure) = release_all_inputs_bounded(
+-                            &mut cleanup, &mut universal_hid, keyboard_service_id, &mut indigo_hid,
+-                        ).await {
+-                            break 'probe Err(failure);
+-                        }
+-                    }
+-                    if display_changed {
+-                        touch = match open_probe_touch(&mut universal_hid, &next_display).await {
+-                            Ok(touch) => touch,
+-                            Err(failure) => break 'probe Err(failure),
+-                        };
+-                        display = next_display;
+-                    }
++                    } else if !input_suspended {
++                        invalidated = true;
++                    }
++                    // Release on the old surface before adopting a different one.
++                    refresh_surface = display_changed;
++                    display = next_display;
+                     previous_orientation = after;
+-                    break;
+-                }
+-            }
++                    if !invalidated || input_suspended { break; }
++                    drained = true;
++                }
++            }
++            if invalidated && controls.suspend_input() {
++                input_suspended = true;
++                if let Err(failure) = emitter.input_suspended() {
++                    break 'probe Err(failure);
++                }
++                if let Some(touch) = touch.as_mut() {
++                    if !matches!(tokio::time::timeout(Duration::from_millis(350),
++                        touch.send(&mut universal_hid, TouchEvent::Cancel)).await, Ok(Ok(()))) {
++                        repair_input = true;
++                    }
++                }
++                if release_all_inputs_bounded(&mut cleanup, &mut universal_hid,
++                    keyboard_service_id, &mut indigo_hid).await.is_err() { repair_input = true; }
++            }
++            if drained { break; }
+         }
+     };
+     if let Some(touch) = touch.as_mut() {

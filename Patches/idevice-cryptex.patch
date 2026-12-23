@@ -1,0 +1,1634 @@
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
+--- /dev/null
++++ b/Vendor/idevice/idevice/src/darwin_errno.rs
+@@ -0,0 +1,127 @@
++//! Darwin (device-side) `errno` values.
++//!
++//! The table is Darwin's `sys/errno.h`
++
++const DARWIN_ERRNO_NAMES: &[(i64, &str)] = &[
++    (1, "EPERM"),
++    (2, "ENOENT"),
++    (3, "ESRCH"),
++    (4, "EINTR"),
++    (5, "EIO"),
++    (6, "ENXIO"),
++    (7, "E2BIG"),
++    (8, "ENOEXEC"),
++    (9, "EBADF"),
++    (10, "ECHILD"),
++    (11, "EDEADLK"),
++    (12, "ENOMEM"),
++    (13, "EACCES"),
++    (14, "EFAULT"),
++    (15, "ENOTBLK"),
++    (16, "EBUSY"),
++    (17, "EEXIST"),
++    (18, "EXDEV"),
++    (19, "ENODEV"),
++    (20, "ENOTDIR"),
++    (21, "EISDIR"),
++    (22, "EINVAL"),
++    (23, "ENFILE"),
++    (24, "EMFILE"),
++    (25, "ENOTTY"),
++    (26, "ETXTBSY"),
++    (27, "EFBIG"),
++    (28, "ENOSPC"),
++    (29, "ESPIPE"),
++    (30, "EROFS"),
++    (31, "EMLINK"),
++    (32, "EPIPE"),
++    (33, "EDOM"),
++    (34, "ERANGE"),
++    (35, "EAGAIN"),
++    (36, "EINPROGRESS"),
++    (37, "EALREADY"),
++    (38, "ENOTSOCK"),
++    (39, "EDESTADDRREQ"),
++    (40, "EMSGSIZE"),
++    (41, "EPROTOTYPE"),
++    (42, "ENOPROTOOPT"),
++    (43, "EPROTONOSUPPORT"),
++    (44, "ESOCKTNOSUPPORT"),
++    (45, "ENOTSUP"),
++    (46, "EPFNOSUPPORT"),
++    (47, "EAFNOSUPPORT"),
++    (48, "EADDRINUSE"),
++    (49, "EADDRNOTAVAIL"),
++    (50, "ENETDOWN"),
++    (51, "ENETUNREACH"),
++    (52, "ENETRESET"),
++    (53, "ECONNABORTED"),
++    (54, "ECONNRESET"),
++    (55, "ENOBUFS"),
++    (56, "EISCONN"),
++    (57, "ENOTCONN"),
++    (58, "ESHUTDOWN"),
++    (59, "ETOOMANYREFS"),
++    (60, "ETIMEDOUT"),
++    (61, "ECONNREFUSED"),
++    (62, "ELOOP"),
++    (63, "ENAMETOOLONG"),
++    (64, "EHOSTDOWN"),
++    (65, "EHOSTUNREACH"),
++    (66, "ENOTEMPTY"),
++    (67, "EPROCLIM"),
++    (68, "EUSERS"),
++    (69, "EDQUOT"),
++    (70, "ESTALE"),
++    (71, "EREMOTE"),
++    (72, "EBADRPC"),
++    (73, "ERPCMISMATCH"),
++    (74, "EPROGUNAVAIL"),
++    (75, "EPROGMISMATCH"),
++    (76, "EPROCUNAVAIL"),
++    (77, "ENOLCK"),
++    (78, "ENOSYS"),
++    (79, "EFTYPE"),
++    (80, "EAUTH"),
++    (81, "ENEEDAUTH"),
++    (82, "EPWROFF"),
++    (83, "EDEVERR"),
++    (84, "EOVERFLOW"),
++    (85, "EBADEXEC"),
++    (86, "EBADARCH"),
++    (87, "ESHLIBVERS"),
++    (88, "EBADMACHO"),
++    (89, "ECANCELED"),
++    (90, "EIDRM"),
++    (91, "ENOMSG"),
++    (92, "EILSEQ"),
++    (93, "ENOATTR"),
++    (94, "EBADMSG"),
++    (95, "EMULTIHOP"),
++    (96, "ENODATA"),
++    (97, "ENOLINK"),
++    (98, "ENOSR"),
++    (99, "ENOSTR"),
++    (100, "EPROTO"),
++    (101, "ETIME"),
++    (102, "EOPNOTSUPP"),
++    (103, "ENOPOLICY"),
++    (104, "ENOTRECOVERABLE"),
++    (105, "EOWNERDEAD"),
++    (106, "EQFULL"),
++    (107, "ENOTCAPABLE"),
++];
++
++pub fn errno_name(error: i64) -> Option<&'static str> {
++    DARWIN_ERRNO_NAMES
++        .iter()
++        .find(|(n, _)| *n == error)
++        .map(|(_, name)| *name)
++}
++
++pub fn describe_errno(error: i64) -> String {
++    match errno_name(error) {
++        Some(name) => format!("{name} ({error})"),
++        None => format!("errno {error}"),
++    }
++}
+--- a/Vendor/idevice/idevice/src/http.rs
++++ b/Vendor/idevice/idevice/src/http.rs
+@@ -98,6 +98,7 @@
+             let resp = send_once(method, &url, &headers, &body).await?;
+             match resp.status {
+                 301 | 302 | 303 | 307 | 308 => {
++                    if https_only { return Err(IdeviceError::Http("unexpected redirect".into())); }
+                     let Some(location) = resp.header("location") else {
+                         return Ok(resp);
+                     };
+@@ -396,6 +397,7 @@
+     stream: &mut Box<dyn ReadWrite>,
+     buf: &mut Vec<u8>,
+ ) -> Result<bool, IdeviceError> {
++    if buf.len() >= 24 * 1024 * 1024 { return Err(IdeviceError::Http("response too large".into())); }
+     let mut tmp = [0u8; 16384];
+     let n = stream.read(&mut tmp).await?;
+     if n == 0 {
+@@ -474,9 +476,15 @@
+ 
+     crate::ensure_default_crypto_provider();
+ 
+-    let roots = rustls::RootCertStore {
++    let mut roots = rustls::RootCertStore {
+         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+     };
++    // Apple's signing server uses Apple Root CA, absent from webpki-roots.
++    if host == "gs.apple.com" {
++        let der = include_bytes!("apple-root.der");
++        roots.add(rustls::pki_types::CertificateDer::from(&der[..]))
++            .map_err(|_| IdeviceError::Http("invalid Apple root".into()))?;
++    }
+     let config = rustls::ClientConfig::builder()
+         .with_root_certificates(roots)
+         .with_no_client_auth();
+--- a/Vendor/idevice/idevice/src/lib.rs
++++ b/Vendor/idevice/idevice/src/lib.rs
+@@ -1125,3 +1125,7 @@
+         );
+     }
+ }
++mod darwin_errno;
++impl From<cryptexd::CryptexdError> for IdeviceError {
++    fn from(e: cryptexd::CryptexdError) -> Self { Self::UnexpectedResponse(e.to_string()) }
++}
+--- /dev/null
++++ b/Vendor/idevice/idevice/src/services/cryptexd/assets.rs
+@@ -0,0 +1,110 @@
++//! The payloads a Cryptex1 DeveloperDiskImage install needs, read out of an
++//! unpacked DDI `Restore` directory.
++
++
++
++use crate::{
++    IdeviceError,
++    xpc::{Dictionary, XPCObject},
++};
++
++use super::CryptexdError;
++
++/// The four payloads and the parameters needed to install a Cryptex1 image.
++#[derive(Debug, Clone)]
++pub struct Cryptex1Assets {
++    pub image: Vec<u8>,
++    pub trustcache: Vec<u8>,
++    pub info: Vec<u8>,
++    pub volumehash: Vec<u8>,
++    /// The build identity the payloads came from, i.e. the argument for
++    /// [`TSSRequest::add_cryptex1_tags`](crate::tss::TSSRequest::add_cryptex1_tags).
++    pub build_identity: plist::Dictionary,
++}
++
++impl Cryptex1Assets {
++    /// Builds the assets from payloads the caller already has in memory, e.g.
++    /// from an archive or a download.
++    pub fn from_parts(
++        image: Vec<u8>,
++        trustcache: Vec<u8>,
++        info: Vec<u8>,
++        volumehash: Vec<u8>,
++        build_identity: plist::Dictionary,
++    ) -> Self {
++        Self {
++            image,
++            trustcache,
++            info,
++            volumehash,
++            build_identity,
++        }
++    }
++
++    /// Handle (not index) of the nonce domain this cryptex is personalized
++    /// against, i.e. the identity's `Cryptex1,NonceDomain`.
++    pub fn nonce_domain(&self) -> Result<u64, IdeviceError> {
++        self.build_identity
++            .get("Cryptex1,NonceDomain")
++            .and_then(|v| v.as_unsigned_integer())
++            .ok_or_else(|| {
++                CryptexdError::BadDdiBundle("build identity has no Cryptex1,NonceDomain".into())
++                    .into()
++            })
++    }
++
++    pub fn cryptex1_properties(&self) -> Result<Dictionary, IdeviceError> {
++        fn uint(
++            identity: &plist::Dictionary,
++            key: &'static str,
++        ) -> Result<XPCObject, IdeviceError> {
++            identity
++                .get(key)
++                .and_then(|v| v.as_unsigned_integer())
++                .map(XPCObject::UInt64)
++                .ok_or_else(|| {
++                    CryptexdError::BadDdiBundle(format!("build identity has no unsigned {key}"))
++                        .into()
++                })
++        }
++
++        fn passthrough(
++            identity: &plist::Dictionary,
++            key: &'static str,
++        ) -> Result<XPCObject, IdeviceError> {
++            identity
++                .get(key)
++                .map(|v| XPCObject::from(v.clone()))
++                .ok_or_else(|| {
++                    CryptexdError::BadDdiBundle(format!("build identity has no {key}")).into()
++                })
++        }
++
++        let identity = &self.build_identity;
++        let mut properties = Dictionary::new();
++        properties.insert(
++            "Cryptex1,UseProductClass".into(),
++            passthrough(identity, "Cryptex1,UseProductClass")?,
++        );
++        properties.insert("MountedCryptex".into(), XPCObject::Bool(false));
++        properties.insert(
++            "Cryptex1,SubType".into(),
++            uint(identity, "Cryptex1,SubType")?,
++        );
++        properties.insert(
++            "Cryptex1,NonceDomain".into(),
++            uint(identity, "Cryptex1,NonceDomain")?,
++        );
++        properties.insert(
++            "Cryptex1,Version".into(),
++            passthrough(identity, "Cryptex1,Version")?,
++        );
++        // The daemon calls it PreauthVersion; the manifest spells it out.
++        properties.insert(
++            "Cryptex1,PreauthVersion".into(),
++            passthrough(identity, "Cryptex1,PreauthorizationVersion")?,
++        );
++        Ok(properties)
++    }
++}
++
+--- /dev/null
++++ b/Vendor/idevice/idevice/src/services/cryptexd/errors.rs
+@@ -0,0 +1,36 @@
++//! Errors specific to `cryptexd`.
++
++use thiserror::Error;
++
++/// Failures talking to the device's `cryptexd`.
++#[derive(Error, Debug)]
++#[non_exhaustive]
++pub enum CryptexdError {
++    /// The daemon rejected a routine, either with a `cferr` or a non-zero
++    /// device-side errno.
++    #[error("cryptexd routine `{routine}` failed: {detail}")]
++    RoutineFailed { routine: String, detail: String },
++
++    /// A field the reply was required to contain was absent.
++    #[error("cryptexd reply missing required field `{0}`")]
++    MissingField(&'static str),
++
++    /// A nonce structure was too short to hold the nonce it declared.
++    #[error("cryptexd returned a malformed {0}-byte nonce structure")]
++    MalformedNonce(usize),
++
++    /// The DDI bundle on disk didn't hold what a cryptex install needs.
++    #[error("developer disk image bundle is unusable: {0}")]
++    BadDdiBundle(String),
++}
++
++impl CryptexdError {
++    pub fn sub_code(&self) -> i32 {
++        match self {
++            Self::RoutineFailed { .. } => 1,
++            Self::MissingField(_) => 2,
++            Self::MalformedNonce(_) => 3,
++            Self::BadDdiBundle(_) => 4,
++        }
++    }
++}
+--- /dev/null
++++ b/Vendor/idevice/idevice/src/services/cryptexd.rs
+@@ -0,0 +1,459 @@
++//! `cryptexd` over RemoteXPC (`com.apple.security.cryptexd.remote`).
++
++use std::borrow::Cow;
++
++use tracing::debug;
++
++use crate::{
++    IdeviceError, ReadWrite, RemoteXpcClient,
++    darwin_errno::describe_errno,
++    obf,
++    xpc::{Dictionary, XPCObject},
++};
++
++pub mod assets;
++pub mod errors;
++pub use assets::Cryptex1Assets;
++pub use errors::CryptexdError;
++
++/// Capability tags cryptexd advertises in the RSD handshake's `Features`.
++pub const FEATURE_CRYPTEX_INSTALL: &str = "CryptexInstall";
++pub const FEATURE_READ_IDENTIFIERS: &str = "ReadIdentifiers";
++
++pub const NONCE_DOMAIN_CRYPTEX: u64 = 2;
++
++pub const CLIENT_VERSION: u64 = 3;
++pub const DDI_IMAGE_TYPE_INDEX: i64 = 10;
++pub const DDI_PERSISTENCE: u64 = 2;
++pub const DDI_NONCE_PERSISTENCE: u64 = 1;
++
++/// Which nonce domain a `get-nonce` / `roll-nonce` request refers to.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum NonceDomain {
++    Index(u64),
++    Handle(u64),
++}
++
++impl NonceDomain {
++    fn to_argv(self) -> Dictionary {
++        let mut argv = Dictionary::new();
++        match self {
++            NonceDomain::Index(index) => {
++                argv.insert("nonce-domain".into(), XPCObject::UInt64(index));
++            }
++            NonceDomain::Handle(handle) => {
++                argv.insert("nonce-domain-handle".into(), XPCObject::UInt64(handle));
++            }
++        }
++        argv
++    }
++}
++
++impl Default for NonceDomain {
++    fn default() -> Self {
++        NonceDomain::Index(NONCE_DOMAIN_CRYPTEX)
++    }
++}
++
++/// A cryptex currently installed on the device, e.g. the mounted
++/// DeveloperDiskImage.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct InstalledCryptex {
++    pub identifier: String,
++    pub version: String,
++}
++
++/// Only an explicit, well-formed inventory can establish absence.
++pub fn parse_inventory(reply: Option<&plist::Value>) -> Result<Vec<InstalledCryptex>, IdeviceError> {
++    let entries = reply
++        .and_then(plist::Value::as_dictionary)
++        .and_then(|d| d.get("remote-cryptex-array"))
++        .and_then(plist::Value::as_array)
++        .ok_or(CryptexdError::MissingField("remote-cryptex-array"))?;
++    entries.iter().map(|entry| {
++        let fields = entry.as_dictionary().ok_or(CryptexdError::MissingField("entry"))?;
++        let identifier = fields.get("remote-cryptex-identifier")
++            .and_then(plist::Value::as_string)
++            .filter(|id| !id.trim().is_empty())
++            .ok_or(CryptexdError::MissingField("remote-cryptex-identifier"))?;
++        // An absent version must never hide an installed image.
++        let version = fields.get("remote-cryptex-version")
++            .and_then(plist::Value::as_string).unwrap_or_default();
++        Ok(InstalledCryptex { identifier: identifier.into(), version: version.into() })
++    }).collect()
++}
++
++/// The payloads and parameters one `install` needs.
++#[derive(Debug, Clone)]
++pub struct CryptexInstallRequest {
++    /// The cryptex disk image, i.e. the manifest's `Cryptex1,GenericDmg`.
++    pub image: Vec<u8>,
++    /// `Cryptex1,GenericTrustCache`.
++    pub trustcache: Vec<u8>,
++    /// The Cryptex1 personalization ticket.
++    pub im4m: Vec<u8>,
++    /// `Cryptex1,CryptexInfoPlist`, which names and versions the cryptex.
++    pub info: Vec<u8>,
++    /// `Cryptex1,GenericVolume` root hash.
++    pub volumehash: Vec<u8>,
++    /// The `Cryptex1,*` parameters from the build identity. Their integers must
++    /// be uint64: int64 is rejected with `Cryptex1,NonceDomain [79:
++    /// Inappropriate file type or format]`.
++    pub cryptex1_properties: Dictionary,
++    pub image_type_index: i64,
++    pub persistence: u64,
++    pub nonce_persistence: u64,
++    pub auth: u64,
++}
++
++impl CryptexInstallRequest {
++    /// A request with the four `DDI` defaults Xcode uses
++    /// ([`DDI_IMAGE_TYPE_INDEX`], [`DDI_PERSISTENCE`],
++    /// [`DDI_NONCE_PERSISTENCE`], `auth = 0`).
++    pub fn new(
++        image: Vec<u8>,
++        trustcache: Vec<u8>,
++        im4m: Vec<u8>,
++        info: Vec<u8>,
++        volumehash: Vec<u8>,
++        cryptex1_properties: Dictionary,
++    ) -> Self {
++        Self {
++            image,
++            trustcache,
++            im4m,
++            info,
++            volumehash,
++            cryptex1_properties,
++            image_type_index: DDI_IMAGE_TYPE_INDEX,
++            persistence: DDI_PERSISTENCE,
++            nonce_persistence: DDI_NONCE_PERSISTENCE,
++            auth: 0,
++        }
++    }
++}
++
++#[derive(Debug)]
++pub struct CryptexdClient<R: ReadWrite> {
++    inner: RemoteXpcClient<R>,
++}
++
++#[cfg(feature = "rsd")]
++impl crate::RsdService for CryptexdClient<Box<dyn ReadWrite>> {
++    fn rsd_service_name() -> Cow<'static, str> {
++        obf!("com.apple.security.cryptexd.remote")
++    }
++
++    async fn from_stream(stream: Box<dyn ReadWrite>) -> Result<Self, IdeviceError> {
++        Self::new(stream).await
++    }
++}
++
++impl<R: ReadWrite> CryptexdClient<R> {
++    pub async fn new(stream: R) -> Result<Self, IdeviceError> {
++        let mut inner = RemoteXpcClient::new(stream).await?;
++        inner.do_handshake().await?;
++        Ok(Self { inner })
++    }
++
++    /// Sends one `routine` request and returns its `argv` payload.
++    ///
++    /// Consumes the client: the daemon closes the connection after a routine.
++    pub async fn invoke(
++        mut self,
++        routine: &str,
++        argv: Dictionary,
++    ) -> Result<Option<plist::Value>, IdeviceError> {
++        let mut req = Dictionary::new();
++        req.insert("routine".into(), XPCObject::String(routine.to_string()));
++        req.insert("argv".into(), XPCObject::Dictionary(argv));
++
++        self.inner.send_object(req, true).await?;
++        let res = self.inner.recv().await?;
++        unwrap_reply(routine, res)
++    }
++
++    /// Reads the device's AppleImage4 chip instance, which identifies it in a
++    /// Cryptex1 personalization request.
++    ///
++    /// The keys are the daemon's `img4_chip_*` names, e.g. `img4_chip_chip`
++    /// (ChipID), `img4_chip_bord` (BoardID) and `img4_chip_ecid` (ECID).
++    pub async fn read_personalization_identifiers(self) -> Result<plist::Dictionary, IdeviceError> {
++        let res = self
++            .invoke("read-personalization-id", Dictionary::new())
++            .await?;
++        res.and_then(plist::Value::into_dictionary)
++            .ok_or_else(|| CryptexdError::MissingField("argv").into())
++    }
++
++    /// Lists the cryptexes installed on the device.
++    pub async fn copy_installed(self) -> Result<Vec<InstalledCryptex>, IdeviceError> {
++        let res = self.invoke("copy-installed", Dictionary::new()).await?;
++        parse_inventory(res.as_ref())
++    }
++
++    /// Reads a nonce domain's nonce structure.
++    /// [`cryptex_nonce`](Self::cryptex_nonce) for the nonce TSS wants.
++    pub async fn get_nonce(self, domain: NonceDomain) -> Result<Vec<u8>, IdeviceError> {
++        let res = self.invoke("get-nonce", domain.to_argv()).await?;
++        res.as_ref()
++            .and_then(plist::Value::as_dictionary)
++            .and_then(|d| d.get("nonce"))
++            .and_then(|v| v.as_data())
++            .map(<[u8]>::to_vec)
++            .ok_or_else(|| CryptexdError::MissingField("nonce").into())
++    }
++
++    pub async fn cryptex_nonce(self, nonce_domain_handle: u64) -> Result<Vec<u8>, IdeviceError> {
++        let blob = self
++            .get_nonce(NonceDomain::Handle(nonce_domain_handle))
++            .await?;
++        unwrap_nonce(&blob)
++    }
++
++    /// Installs a cryptex.
++    ///
++    /// The five payloads are announced in the request as XPC file transfers and
++    /// then pushed on their own streams; the daemon only replies once it has
++    /// consumed all of them.
++    pub async fn install(mut self, request: CryptexInstallRequest) -> Result<(), IdeviceError> {
++        let transfers: [(&str, &[u8]); 5] = [
++            ("image", &request.image),
++            ("trustcache", &request.trustcache),
++            ("im4m", &request.im4m),
++            ("info", &request.info),
++            ("volumehash", &request.volumehash),
++        ];
++
++        let mut argv = crate::xpc!({
++            "auth": XPCObject::UInt64(request.auth),
++            "client-version": XPCObject::UInt64(CLIENT_VERSION),
++            "cryptex1-properties": XPCObject::Dictionary(request.cryptex1_properties.clone()),
++            "image-type-index": XPCObject::Int64(request.image_type_index),
++            "nonce-persistence": XPCObject::UInt64(request.nonce_persistence),
++            "persistence": XPCObject::UInt64(request.persistence)
++        })
++        .to_dictionary()
++        .unwrap();
++
++        for (transfer_id, (key, payload)) in transfers.iter().enumerate() {
++            let mut size = Dictionary::new();
++            size.insert("s".into(), XPCObject::UInt64(payload.len() as u64));
++            argv.insert(
++                (*key).to_string(),
++                XPCObject::FileTransfer {
++                    msg_id: transfer_id as u64 + 1,
++                    data: Box::new(XPCObject::Dictionary(size)),
++                },
++            );
++        }
++
++        let req = crate::xpc!({
++            "routine": "install",
++            "argv": XPCObject::Dictionary(argv)
++        });
++        self.inner.send_object(req, true).await?;
++
++        for (transfer_id, (key, payload)) in transfers.iter().enumerate() {
++            debug!("pushing cryptex {key} payload ({} bytes)", payload.len());
++            self.inner
++                .send_file_transfer(transfer_id as u64 + 1, payload)
++                .await?;
++        }
++
++        // The service can restart when the new image takes effect. The caller
++        // verifies the installed list on a separate connection in that case.
++        let res = tokio::time::timeout(std::time::Duration::from_secs(15), self.inner.recv())
++            .await
++            .map_err(|_| IdeviceError::Socket(std::io::ErrorKind::TimedOut.into()))??;
++        unwrap_reply("install", res)?;
++        Ok(())
++    }
++}
++
++/// Turns a cryptexd reply into its `argv` payload, or an error.
++fn unwrap_reply(
++    routine: &str,
++    response: plist::Value,
++) -> Result<Option<plist::Value>, IdeviceError> {
++    let mut response = response
++        .into_dictionary()
++        .ok_or(CryptexdError::MissingField("(root)"))?;
++
++    if let Some(cferr) = response.get("cferr").and_then(|v| v.as_dictionary()) {
++        let description = cferr
++            .get("cferr_userinfo")
++            .and_then(|v| v.as_dictionary())
++            .and_then(|d| d.get("NSLocalizedDescription"))
++            .and_then(|v| v.as_string())
++            .map(str::to_string)
++            .unwrap_or_else(|| format!("{cferr:?}"));
++        let domain = cferr
++            .get("cferr_domain")
++            .and_then(|v| v.as_string())
++            .unwrap_or("?");
++        let code = cferr
++            .get("cferr_code")
++            .and_then(|v| v.as_signed_integer())
++            .unwrap_or_default();
++        return Err(CryptexdError::RoutineFailed {
++            routine: routine.to_string(),
++            detail: format!("{description} ({domain}: {code})"),
++        }
++        .into());
++    }
++
++    // Successful replies carry error=0; read-personalization-id omits the key.
++    let error = response
++        .get("error")
++        .and_then(|v| v.as_signed_integer())
++        .unwrap_or(0);
++    if error != 0 {
++        return Err(CryptexdError::RoutineFailed {
++            routine: routine.to_string(),
++            detail: describe_errno(error),
++        }
++        .into());
++    }
++
++    Ok(response.remove("argv"))
++}
++
++/// Extracts the nonce from cryptexd's nonce structure: a 2-byte lead, the nonce
++/// itself, then its length as a little-endian `u32`.
++pub fn unwrap_nonce(blob: &[u8]) -> Result<Vec<u8>, IdeviceError> {
++    if blob.len() < 6 {
++        return Err(CryptexdError::MalformedNonce(blob.len()).into());
++    }
++    let len_bytes = &blob[blob.len() - 4..];
++    let len = u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
++    if 2 + len > blob.len() {
++        return Err(CryptexdError::MalformedNonce(blob.len()).into());
++    }
++    Ok(blob[2..2 + len].to_vec())
++}
++
++/// Personalizes and installs the DeveloperDiskImage cryptex end to end. The
++/// cryptex equivalent of the image mounter's auto-mount.
++///
++/// Reads the device's personalization identifiers and cryptex nonce, has Apple
++/// sign a Cryptex1 ticket for them, and installs the assets, all over
++/// `cryptexd` and without the image mounter. Each step opens its own connection,
++/// since the daemon serves one routine per connection.
++#[cfg(all(feature = "rsd", feature = "tss"))]
++pub async fn install_ddi(
++    provider: &mut impl crate::provider::RsdProvider,
++    handshake: &mut crate::rsd::RsdHandshake,
++    assets: &Cryptex1Assets,
++    stale: Option<&InstalledCryptex>,
++    progress: impl Fn(InstallStage),
++) -> Result<InstalledCryptex, IdeviceError> {
++    use crate::RsdService as _;
++
++    async fn client<P: crate::provider::RsdProvider>(
++        provider: &mut P,
++        handshake: &mut crate::rsd::RsdHandshake,
++    ) -> Result<CryptexdClient<Box<dyn ReadWrite>>, IdeviceError> {
++        CryptexdClient::connect_rsd(provider, handshake).await
++    }
++
++    progress(InstallStage::Identifiers);
++    let chip_instance = client(provider, handshake)
++        .await?
++        .read_personalization_identifiers()
++        .await?;
++    let nonce = client(provider, handshake)
++        .await?
++        .cryptex_nonce(assets.nonce_domain()?)
++        .await?;
++
++    let mut request = crate::tss::TSSRequest::new();
++    request.add_cryptex1_tags(&assets.build_identity, &chip_instance, &nonce)?;
++    progress(InstallStage::Signing);
++    let response = request
++        .send()
++        .await?
++        .into_dictionary()
++        .ok_or(CryptexdError::MissingField("(TSS response)"))?;
++    // Cryptex1 responses carry the ticket under its own key on current releases
++    // and under the AP key on older ones.
++    let im4m = response
++        .get("Cryptex1,Ticket")
++        .or_else(|| response.get("ApImg4Ticket"))
++        .and_then(|v| v.as_data())
++        .ok_or(CryptexdError::MissingField("Cryptex1,Ticket"))?
++        .to_vec();
++
++    let request = CryptexInstallRequest::new(
++        assets.image.clone(), assets.trustcache.clone(), im4m,
++        assets.info.clone(), assets.volumehash.clone(), assets.cryptex1_properties()?,
++    );
++    progress(InstallStage::Transfer);
++    // A ticket and all verified assets must be ready before removing a stale
++    // registration. Never remove a mounted image or a changed registration.
++    let current = installed_ddi(provider, handshake).await?;
++    if let Some(old) = stale {
++        if current.as_ref() != Some(old) || old.version.trim().is_empty() {
++            return Err(IdeviceError::UnexpectedResponse("DDI registration changed".into()));
++        }
++        require_empty_mounts(provider, handshake).await?;
++        let mut argv = Dictionary::new();
++        argv.insert("remote-cryptex-identifier".into(), XPCObject::String("com.apple.MobileAsset.DDI".into()));
++        argv.insert("remote-cryptex-version".into(), XPCObject::String(old.version.clone()));
++        client(provider, handshake).await?.invoke("uninstall", argv).await?;
++        if installed_ddi(provider, handshake).await?.is_some() {
++            return Err(IdeviceError::UnexpectedResponse("DDI registration remains".into()));
++        }
++    } else if let Some(existing) = current {
++        return Ok(existing);
++    }
++    require_empty_mounts(provider, handshake).await?;
++    let result = client(provider, handshake).await?.install(request).await;
++
++    if result.is_ok() { progress(InstallStage::Confirm); }
++    // Never submit an install twice if the reply was lost.
++    let installed = tokio::time::timeout(
++        std::time::Duration::from_secs(5),
++        installed_ddi(provider, handshake),
++    ).await.map_err(|_| IdeviceError::Socket(std::io::ErrorKind::TimedOut.into()))??;
++    installed.ok_or_else(|| result.err().unwrap_or(IdeviceError::ImageNotMounted))
++}
++
++#[derive(Debug, Clone, Copy)]
++pub enum InstallStage { Identifiers, Signing, Transfer, Confirm }
++
++/// CopyDevices is the mount inventory. LookupImage can retain a signature
++/// after an unmount. Treat even unrecognized mount entries as occupied.
++pub async fn require_empty_mounts(
++    provider: &mut impl crate::provider::RsdProvider,
++    handshake: &mut crate::rsd::RsdHandshake,
++) -> Result<(), IdeviceError> {
++    use crate::{RsdService as _, services::mobile_image_mounter::ImageMounter};
++    let mut mounter = ImageMounter::connect_rsd(provider, handshake).await?;
++    if !mounter.copy_devices().await?.is_empty() {
++        return Err(IdeviceError::UnexpectedResponse("Mount inventory occupied".into()));
++    }
++    Ok(())
++}
++
++/// The installed DeveloperDiskImage cryptex, if there is one.
++#[cfg(feature = "rsd")]
++pub async fn installed_ddi(
++    provider: &mut impl crate::provider::RsdProvider,
++    handshake: &mut crate::rsd::RsdHandshake,
++) -> Result<Option<InstalledCryptex>, IdeviceError> {
++    use crate::{RsdService as _, obf};
++
++    let client: CryptexdClient<Box<dyn ReadWrite>> =
++        CryptexdClient::connect_rsd(provider, handshake).await?;
++    let mut matches = client
++        .copy_installed()
++        .await?
++        .into_iter()
++        .filter(|c| c.identifier == obf!("com.apple.MobileAsset.DDI"));
++    let first = matches.next();
++    if matches.next().is_some() {
++        return Err(IdeviceError::UnexpectedResponse("Ambiguous DDI inventory".into()));
++    }
++    Ok(first)
++}
+--- a/Vendor/idevice/idevice/src/services/mod.rs
++++ b/Vendor/idevice/idevice/src/services/mod.rs
+@@ -61,3 +61,4 @@
+ pub mod wda;
+ #[cfg(feature = "wda")]
+ pub mod wda_bridge;
++pub mod cryptexd;
+--- a/Vendor/idevice/idevice/src/tss.rs
++++ b/Vendor/idevice/idevice/src/tss.rs
+@@ -133,6 +133,133 @@
+         self.insert("@BBTicket", value);
+     }
+
++    /// Builds a Cryptex1 personalization request (`@Cryptex1,Ticket`).
++    ///
++    /// Cryptex1 tickets have a different shape from the AP tickets
++    /// [`add_ap_tags`](Self::add_ap_tags) produces, which is why that method
++    /// skips every `Cryptex1,*` key. The device is identified by `Cryptex1,UDID`
++    /// alone - none of the `Ap*` tags an AP request carries appear here - and
++    /// each personalized component contributes nothing but its `Digest`. The
++    /// generic DMG is declared `Personalize: false` in the build manifest and is
++    /// left out entirely.
++    ///
++    /// # Arguments
++    /// * `build_identity` - the build identity whose `Info.Variant` names a
++    ///   cryptex, i.e. the one carrying the `Cryptex1,*` manifest entries.
++    /// * `chip_instance` - the device's AppleImage4 chip instance, as returned by
++    ///   cryptexd's `read-personalization-id` routine.
++    /// * `nonce` - the cryptex nonce for the identity's `Cryptex1,NonceDomain`.
++    pub fn add_cryptex1_tags(
++        &mut self,
++        build_identity: &plist::Dictionary,
++        chip_instance: &plist::Dictionary,
++        nonce: &[u8],
++    ) -> Result<(), IdeviceError> {
++        fn required<'a>(
++            dict: &'a plist::Dictionary,
++            key: &'static str,
++        ) -> Result<&'a Value, IdeviceError> {
++            dict.get(key).ok_or_else(|| {
++                IdeviceError::UnexpectedResponse(format!("cryptex identity is missing {key}"))
++            })
++        }
++
++        /// Manifest values come as either an integer or a `0x`-prefixed string.
++        fn as_number(value: &Value, key: &'static str) -> Result<u64, IdeviceError> {
++            match value {
++                Value::Integer(i) => i.as_unsigned().ok_or_else(|| {
++                    IdeviceError::UnexpectedResponse(format!("{key} is not an unsigned integer"))
++                }),
++                Value::String(s) => {
++                    let trimmed = s.trim_start_matches("0x");
++                    let radix = if trimmed.len() == s.len() { 10 } else { 16 };
++                    u64::from_str_radix(trimmed, radix).map_err(|_| {
++                        IdeviceError::UnexpectedResponse(format!("{key} is not a number: {s}"))
++                    })
++                }
++                _ => Err(IdeviceError::UnexpectedResponse(format!(
++                    "{key} is neither an integer nor a string"
++                ))),
++            }
++        }
++
++        self.insert("@Cryptex1,Ticket", true);
++        self.insert(
++            "Cryptex1,ChipID",
++            as_number(
++                required(build_identity, "Cryptex1,ChipID")?,
++                "Cryptex1,ChipID",
++            )?,
++        );
++        self.insert(
++            "Cryptex1,ProductClass",
++            as_number(
++                required(build_identity, "Cryptex1,ProductClass")?,
++                "Cryptex1,ProductClass",
++            )?,
++        );
++        for key in [
++            "Cryptex1,Type",
++            "Cryptex1,SubType",
++            "Cryptex1,UseProductClass",
++            "Cryptex1,NonceDomain",
++            "Cryptex1,Version",
++            "Cryptex1,PreauthorizationVersion",
++        ] {
++            self.insert(key, required(build_identity, key)?.clone());
++        }
++        self.insert("Cryptex1,Nonce", Value::Data(nonce.to_vec()));
++        self.insert(
++            "Cryptex1,ProductionMode",
++            required(chip_instance, "img4_chip_cpro")?
++                .as_boolean()
++                .or_else(|| {
++                    // The daemon reports the flag as an integer on some releases.
++                    chip_instance
++                        .get("img4_chip_cpro")
++                        .and_then(|v| v.as_unsigned_integer())
++                        .map(|v| v != 0)
++                })
++                .ok_or_else(|| {
++                    IdeviceError::UnexpectedResponse("img4_chip_cpro is not a boolean".into())
++                })?,
++        );
++        self.insert("Cryptex1,UDID", Value::Data(cryptex1_udid(chip_instance)?));
++        self.insert("Cryptex1,UniqueTagList", Value::Data(Vec::new()));
++
++        let manifest = build_identity
++            .get("Manifest")
++            .and_then(|m| m.as_dictionary())
++            .ok_or_else(|| {
++                IdeviceError::UnexpectedResponse("cryptex identity is missing Manifest".into())
++            })?;
++        for (key, entry) in manifest {
++            if !key.starts_with("Cryptex1,") {
++                continue;
++            }
++            let entry = match entry.as_dictionary() {
++                Some(e) => e,
++                None => continue,
++            };
++            let personalize = entry
++                .get("Info")
++                .and_then(|i| i.as_dictionary())
++                .and_then(|i| i.get("Personalize"))
++                .and_then(|p| p.as_boolean())
++                .unwrap_or(false);
++            if !personalize {
++                debug!("skipping {key} as it is not personalized");
++                continue;
++            }
++            let digest = entry
++                .get("Digest")
++                .ok_or_else(|| IdeviceError::UnexpectedResponse(format!("{key} has no Digest")))?;
++            self.insert(key.clone(), crate::plist!({ "Digest": digest.clone() }));
++        }
++
++        Ok(())
++    }
++
+     /// Adds the common `Ap*` identity tags shared by the developer-disk-image
+     /// personalization flow and the full IPSW restore flow.
+     ///
+@@ -196,6 +323,7 @@
+     pub fn add_ap_tags(&mut self, build_identity: &plist::Dictionary) {
+         const KEYS: &[&str] = &[
+             "UniqueBuildID",
++            "Ap,OSEnvironment",
+             "Ap,OSLongVersion",
+             "Ap,OSReleaseType",
+             "Ap,ProductType",
+@@ -238,6 +366,20 @@
+             "Timer,SecurityDomain,1",
+             "Timer,SecurityDomain,2",
+             "NeRDEpoch",
++            "Ap,CurrentOSSecurityVersion",
++            "Ap,EnableGroundhog",
++            "Ap,EngineeringUseOnlyUnit",
++            "Ap,EphemeralDataMode",
++            "Ap,InternalUseOnlySW",
++            "Ap,InternalUseOnlyUnit",
++            "Ap,MinimumOSSecurityVersion",
++            "Ap,RestoreSecurityOverrides0",
++            "Ap,RestoreSecurityOverrides1",
++            "Ap,RestoreSecurityOverrides2",
++            "Ap,RestoreSecurityOverrides3",
++            "Ap,SoftwareUpdateDeviceID",
++            "Ap,UniqueTagList",
++            "x86,OSLongVersion",
+         ];
+         for &key in KEYS {
+             if let Some(v) = build_identity.get(key) {
+@@ -260,6 +402,28 @@
+             .and_then(|i| i.get("RequiresUIDMode"))
+         {
+             self.insert("RequiresUIDMode", r.clone());
++        }
++
++        self.add_request_manifest_properties(build_identity);
++    }
++
++    pub fn add_request_manifest_properties(&mut self, build_identity: &plist::Dictionary) {
++        let Some(info) = build_identity.get("Info").and_then(Value::as_dictionary) else {
++            return;
++        };
++        let Some(names) = info
++            .get("RequestManifestProperties")
++            .and_then(Value::as_array)
++        else {
++            return;
++        };
++        for name in names.iter().filter_map(Value::as_string) {
++            if self.inner.contains_key(name) {
++                continue;
++            }
++            if let Some(v) = build_identity.get(name).or_else(|| info.get(name)) {
++                self.inner.insert(name.to_string(), v.clone());
++            }
+         }
+     }
+
+@@ -598,6 +762,56 @@
+     }
+ }
+
++/// Builds the `Cryptex1,UDID` identifying a device in a Cryptex1 TSS request.
++///
++/// It is the 16-byte concatenation of the chip ID and the ECID, both big-endian,
++/// and lands in the signed ticket verbatim as the `UDID` property.
++pub fn cryptex1_udid(chip_instance: &plist::Dictionary) -> Result<Vec<u8>, IdeviceError> {
++    fn field(chip_instance: &plist::Dictionary, key: &'static str) -> Result<u64, IdeviceError> {
++        chip_instance
++            .get(key)
++            .and_then(|v| v.as_unsigned_integer())
++            .ok_or_else(|| {
++                IdeviceError::UnexpectedResponse(format!(
++                    "chip instance is missing an unsigned {key}"
++                ))
++            })
++    }
++
++    let mut udid = field(chip_instance, "img4_chip_chip")?
++        .to_be_bytes()
++        .to_vec();
++    udid.extend_from_slice(&field(chip_instance, "img4_chip_ecid")?.to_be_bytes());
++    Ok(udid)
++}
++
++/// Selects the one build identity in a DDI build manifest that describes a
++/// cryptex, i.e. the one whose `Info.Variant` ends in
++/// `Developer Disk Image Cryptex`.
++pub fn select_cryptex_build_identity(
++    build_manifest: &plist::Dictionary,
++) -> Result<&plist::Dictionary, IdeviceError> {
++    const CRYPTEX_VARIANT_SUFFIX: &str = "Developer Disk Image Cryptex";
++
++    build_manifest
++        .get("BuildIdentities")
++        .and_then(|i| i.as_array())
++        .and_then(|identities| {
++            identities.iter().find_map(|identity| {
++                let identity = identity.as_dictionary()?;
++                let variant = identity
++                    .get("Info")
++                    .and_then(|i| i.as_dictionary())
++                    .and_then(|i| i.get("Variant"))
++                    .and_then(|v| v.as_string())?;
++                variant
++                    .ends_with(CRYPTEX_VARIANT_SUFFIX)
++                    .then_some(identity)
++            })
++        })
++        .ok_or(IdeviceError::BadBuildManifest)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::{
+--- a/Vendor/idevice/idevice/src/xpc/format.rs
++++ b/Vendor/idevice/idevice/src/xpc/format.rs
+@@ -516,7 +516,7 @@
+             data[16], data[17], data[18], data[19], data[20], data[21], data[22], data[23],
+         ]);
+         if body_len + 24 > data.len() as u64 {
+-            warn!(
++            debug!(
+                 "Body length is {body_len}, but received bytes is {}",
+                 data.len()
+             );
+--- a/Vendor/idevice/idevice/src/xpc/http2/frame.rs
++++ b/Vendor/idevice/idevice/src/xpc/http2/frame.rs
+@@ -18,6 +18,7 @@
+     WindowUpdate(WindowUpdateFrame),
+     Headers(HeadersFrame),
+     Data(DataFrame),
++    RstStream(RstStreamFrame),
+ }
+ 
+ impl Frame {
+@@ -48,9 +49,10 @@
+             0x00 => Self::Data(DataFrame {
+                 stream_id,
+                 payload: body.to_vec(),
++                end_stream: flags & 0x01 != 0,
+             }),
+             0x01 => Self::Headers(HeadersFrame { stream_id }),
+-            0x03 => return Err(XpcError::HttpStreamReset.into()),
++            0x03 => Self::RstStream(RstStreamFrame { stream_id }),
+             0x04 => {
+                 // settings: a sequence of (u16 identifier, u32 value) entries
+                 let mut settings = Vec::new();
+@@ -181,16 +183,24 @@
+ }
+ 
+ #[derive(Debug, Clone)]
++pub struct RstStreamFrame {
++    pub stream_id: u32,
++}
++
++#[derive(Debug, Clone)]
+ pub struct DataFrame {
+     pub stream_id: u32,
+     pub payload: Vec<u8>,
++    /// Sets END_STREAM, marking this as the last frame we send on the stream.
++    pub end_stream: bool,
+ }
+ 
+ impl HttpFrame for DataFrame {
+     fn serialize(&self) -> Vec<u8> {
+         let mut res = (self.payload.len() as u32).to_be_bytes().to_vec();
+         res.remove(0); // only 3 significant bytes
+-        res.extend([0x00, 0x00]); // frame type, flags
++        res.push(0x00); // frame type
++        res.push(if self.end_stream { 0x01 } else { 0x00 }); // flags
+         res.extend(self.stream_id.to_be_bytes());
+         res.extend(self.payload.clone());
+         res
+--- a/Vendor/idevice/idevice/src/xpc/http2/mod.rs
++++ b/Vendor/idevice/idevice/src/xpc/http2/mod.rs
+@@ -30,9 +30,13 @@
+     /// stream starts with.
+     peer_initial_window: i64,
+     /// Raw inbound bytes not yet parsed into a whole frame. Persisting this
+-    /// across reads keeps [`Self::pump`] (and therefore `recv_push`)
+-    /// cancellation-safe: a partially-received frame survives a dropped read.
++    /// across reads keeps [`Self::pump`] cancellation-safe: a partially-received
++    /// frame survives a dropped read.
+     recv_buf: Vec<u8>,
++    /// Streams we finished pushing an outbound file transfer on. The device
++    /// resets them once it has the payload, so a RST_STREAM for one of these is
++    /// normal completion rather than an error.
++    finished_file_transfer_streams: std::collections::HashSet<u32>,
+ }
+ 
+ impl<R: ReadWrite> Http2Client<R> {
+@@ -47,6 +51,7 @@
+             stream_send_windows: HashMap::new(),
+             peer_initial_window: DEFAULT_WINDOW,
+             recv_buf: Vec::new(),
++            finished_file_transfer_streams: std::collections::HashSet::new(),
+         })
+     }
+ 
+@@ -112,34 +117,64 @@
+     }
+ 
+     pub async fn send(&mut self, payload: Vec<u8>, stream_id: u32) -> Result<(), IdeviceError> {
++        self.send_inner(payload, stream_id, false).await
++    }
++
++    /// Sends `payload` and closes our half of the stream with END_STREAM.
++    ///
++    /// Used to finish an outbound file transfer: the device resets the stream
++    /// once it has the payload, and [`Self::pump`] treats that reset as normal
++    /// completion rather than an error.
++    pub async fn send_end_stream(
++        &mut self,
++        payload: Vec<u8>,
++        stream_id: u32,
++    ) -> Result<(), IdeviceError> {
++        self.finished_file_transfer_streams.insert(stream_id);
++        self.send_inner(payload, stream_id, true).await
++    }
++
++    async fn send_inner(
++        &mut self,
++        payload: Vec<u8>,
++        stream_id: u32,
++        end_stream: bool,
++    ) -> Result<(), IdeviceError> {
+         const MAX_FRAME_SIZE: usize = 16384;
+-        let mut chunks = payload.chunks(MAX_FRAME_SIZE).peekable();
++        let mut remaining = payload.as_slice();
+         // Always send at least one frame, even for an empty payload. An empty
+         // DATA frame costs no flow-control window, so send it directly.
+-        if chunks.peek().is_none() {
++        if remaining.is_empty() {
+             let frame = frame::DataFrame {
+                 stream_id,
+                 payload: Vec::new(),
++                end_stream,
+             }
+             .serialize();
+             self.inner.write_all(&frame).await?;
+             self.inner.flush().await?;
+             return Ok(());
+         }
+-        for chunk in chunks {
+-            let need = chunk.len() as i64;
+-            // Respect the peer's flow-control window: a DATA frame must not exceed
+-            // either the connection-level or the stream-level send window, or the
+-            // peer aborts the connection with a GOAWAY (FLOW_CONTROL_ERROR). When
+-            // either window is exhausted, pump inbound frames until the peer grants
+-            // more room with a WINDOW_UPDATE. (Matters for large payloads like
+-            // pasteboard images; small ones fit in the initial 64 KiB window.)
+-            while self.conn_send_window < need || self.stream_send_window(stream_id) < need {
++        while !remaining.is_empty() {
++            // A receiver may grant less than a full frame and wait for us to
++            // exhaust that credit before sending the next WINDOW_UPDATE.
++            let credit = loop {
++                let available = self.conn_send_window.min(self.stream_send_window(stream_id));
++                if available > 0 {
++                    break available as usize;
++                }
++                self.inner.flush().await?;
+                 self.pump().await?;
+-            }
++            };
++            let need = remaining.len().min(MAX_FRAME_SIZE).min(credit);
++            let (chunk, rest) = remaining.split_at(need);
++            remaining = rest;
++            let need = need as i64;
+             let frame = frame::DataFrame {
+                 stream_id,
+                 payload: chunk.to_vec(),
++                // Only the last chunk carries END_STREAM.
++                end_stream: end_stream && remaining.is_empty(),
+             }
+             .serialize();
+             self.inner.write_all(&frame).await?;
+@@ -160,6 +195,22 @@
+             .stream_send_windows
+             .entry(stream_id)
+             .or_insert(self.peer_initial_window)
++    }
++
++    /// Reads the next buffered payload from whichever of `stream_ids` produces
++    /// one first, returning it with the stream it came from.
++    pub async fn read_any(&mut self, stream_ids: &[u32]) -> Result<(u32, Vec<u8>), IdeviceError> {
++        for id in stream_ids {
++            self.cache.entry(*id).or_default();
++        }
++        loop {
++            for id in stream_ids {
++                if let Some(d) = self.cache.get_mut(id).and_then(|c| c.pop_front()) {
++                    return Ok((*id, d));
++                }
++            }
++            self.pump().await?;
++        }
+     }
+ 
+     pub async fn read(&mut self, stream_id: u32) -> Result<Vec<u8>, IdeviceError> {
+@@ -210,6 +261,16 @@
+                         .stream_send_windows
+                         .entry(w.stream_id)
+                         .or_insert(initial) += w.increment_size as i64;
++                }
++            }
++            frame::Frame::RstStream(rst) => {
++                if self.finished_file_transfer_streams.remove(&rst.stream_id) {
++                    debug!(
++                        "Device reset finished file transfer stream {}",
++                        rst.stream_id
++                    );
++                } else {
++                    return Err(crate::xpc::errors::XpcError::HttpStreamReset.into());
+                 }
+             }
+             frame::Frame::Data(data_frame) => {
+--- a/Vendor/idevice/idevice/src/xpc/mod.rs
++++ b/Vendor/idevice/idevice/src/xpc/mod.rs
+@@ -17,9 +17,64 @@
+ 
+ const ROOT_CHANNEL: u32 = 1;
+ const REPLY_CHANNEL: u32 = 3;
++/// First stream ID available for an outbound file transfer. Client-initiated
++/// streams must be odd, and 1/3 are taken by the root and reply channels.
++const FIRST_OUTBOUND_FILE_STREAM: u32 = 5;
+ 
+ /// Fixed XPC message-wrapper header: magic + flags + body length + message id.
+ const XPC_WRAPPER_LEN: usize = 24;
++
++static HANDSHAKE_UUID: std::sync::OnceLock<uuid::Uuid> = std::sync::OnceLock::new();
++
++/// The UUID this host presents in every RSD handshake, unless one is passed to
++/// [`RemoteXpcClient::send_device_handshake_with_uuid`].
++///
++/// Since iOS 27.2 the device remembers the handshake UUID of the last RSD peer
++/// on a tunnel (even after it disconnects). When a later connection presents a
++/// different UUID it re-attaches the peer and closes every service listener it
++/// advertised, to the newcomer and to earlier connections alike. So every
++/// connection to a tunnel, across processes, has to present the same UUID.
++///
++/// The default is `uuid3(NAMESPACE_DNS, hostname)`, the same host id
++/// pymobiledevice3 uses, so the two can share a tunnel. If the hostname can't
++/// be read, a random UUID is generated once per process.
++pub fn default_handshake_uuid() -> uuid::Uuid {
++    *HANDSHAKE_UUID.get_or_init(|| match host_name() {
++        Some(name) => uuid::Uuid::new_v3(&uuid::Uuid::NAMESPACE_DNS, name.as_bytes()),
++        None => uuid::Uuid::new_v4(),
++    })
++}
++
++/// Overrides [`default_handshake_uuid`] for this process, e.g. to present the
++/// UUID of macOS's `remoted` on a link it also uses. Must be called before the
++/// first handshake; returns the UUID back if the default was already fixed.
++pub fn set_default_handshake_uuid(uuid: uuid::Uuid) -> Result<(), uuid::Uuid> {
++    HANDSHAKE_UUID.set(uuid)
++}
++
++#[cfg(unix)]
++fn host_name() -> Option<String> {
++    let mut buf = [0u8; 256];
++    // SAFETY: buf is valid for buf.len() bytes; gethostname NUL-terminates on
++    // success when the name fits, and we cap the length at buf.len() anyway.
++    let ret = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
++    if ret != 0 {
++        return None;
++    }
++    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
++    let name = std::str::from_utf8(&buf[..len]).ok()?;
++    (!name.is_empty()).then(|| name.to_string())
++}
++
++#[cfg(windows)]
++fn host_name() -> Option<String> {
++    std::env::var("COMPUTERNAME").ok().filter(|n| !n.is_empty())
++}
++
++#[cfg(not(any(unix, windows)))]
++fn host_name() -> Option<String> {
++    None
++}
+ 
+ #[derive(Debug)]
+ pub struct RemoteXpcClient<R: ReadWrite> {
+@@ -28,8 +83,10 @@
+     // reply_id: u64 // maybe not used?
+     /// Per-channel bytes accumulated toward the next whole XPC message. Persisted
+     /// across `recv_from_channel` calls so a partially-received message survives a
+-    /// cancelled read — required for `recv_push` to be safe in a `select!`.
++    /// cancelled read.
+     partial: std::collections::HashMap<u32, Vec<u8>>,
++    /// Stream ID for the next outbound file transfer.
++    next_outbound_file_stream: u32,
+ }
+ 
+ impl<R: ReadWrite> RemoteXpcClient<R> {
+@@ -38,6 +95,7 @@
+             h2_client: http2::Http2Client::new(socket).await?,
+             root_id: 1,
+             partial: std::collections::HashMap::new(),
++            next_outbound_file_stream: FIRST_OUTBOUND_FILE_STREAM,
+         })
+     }
+ 
+@@ -81,14 +139,27 @@
+     /// Announce ourselves to the device's `remoted` as a modern (non-legacy)
+     /// RemoteXPC peer.
+     ///
+-    /// Send this only on the RSD/remoted control connection
++    /// Send this only on the RSD/remoted control connection. Identifies this
++    /// host with [`default_handshake_uuid`].
+     pub async fn send_device_handshake(&mut self) -> Result<(), IdeviceError> {
++        self.send_device_handshake_with_uuid(default_handshake_uuid())
++            .await
++    }
++
++    /// Like [`Self::send_device_handshake`], identifying this host with `uuid`.
++    ///
++    /// On iOS 27.2+ every connection sharing a tunnel must present the same
++    /// UUID; see [`default_handshake_uuid`].
++    pub async fn send_device_handshake_with_uuid(
++        &mut self,
++        uuid: uuid::Uuid,
++    ) -> Result<(), IdeviceError> {
+         const REMOTE_XPC_VERSION_FLAGS: u64 = 0x0100_0000_0000_0006;
+ 
+         let msg = xpc!({
+             "MessageType": "Handshake",
+             "MessagingProtocolVersion": 7u64,
+-            "UUID": uuid::Uuid::new_v4(),
++            "UUID": uuid,
+             "Properties": {
+                 "RemoteXPCVersionFlags": REMOTE_XPC_VERSION_FLAGS,
+                 "SensitivePropertiesVisible": true,
+@@ -107,31 +178,48 @@
+         self.recv_from_channel(ROOT_CHANNEL).await
+     }
+ 
++    pub async fn recv_any(&mut self) -> Result<plist::Value, IdeviceError> {
++        const CHANNELS: [u32; 2] = [ROOT_CHANNEL, REPLY_CHANNEL];
++        loop {
++            for channel in CHANNELS {
++                if let Some(msg) = self.take_buffered(channel)?
++                    && let Some(inner) = msg.message
++                    && !inner.as_dictionary().is_some_and(|d| d.is_empty())
++                {
++                    return Ok(inner.to_plist());
++                }
++            }
++            let (channel, chunk) = self.h2_client.read_any(&CHANNELS).await?;
++            self.partial.entry(channel).or_default().extend(chunk);
++        }
++    }
++
++    /// Decodes one whole message out of `channel`'s buffered bytes, if there is
++    /// one, consuming exactly the bytes it occupies so the next message in the
++    /// buffer survives. Returns `None` when the buffer doesn't hold a whole
++    /// message yet.
++    fn take_buffered(&mut self, channel: u32) -> Result<Option<XPCMessage>, IdeviceError> {
++        let buf = self.partial.entry(channel).or_default();
++        match XPCMessage::decode(buf) {
++            Ok(msg) => {
++                let consumed = (XPC_WRAPPER_LEN + xpc_body_len(buf)).min(buf.len());
++                buf.drain(..consumed);
++                Ok(Some(msg))
++            }
++            // Not enough bytes yet.
++            Err(IdeviceError::CdTunnel(CdTunnelError::SizeMismatch))
++            | Err(IdeviceError::NotEnoughBytes(..)) => Ok(None),
++            Err(e) => Err(e),
++        }
++    }
++
+     async fn recv_from_channel(&mut self, channel: u32) -> Result<plist::Value, IdeviceError> {
+         loop {
+             // Try to decode a whole message from what's already buffered before
+             // reading more, so a message split across earlier reads completes.
+-            // Scope the buffer borrow so it's released before the await below.
+-            let decoded = {
+-                let buf = self.partial.entry(channel).or_default();
+-                match XPCMessage::decode(buf) {
+-                    Ok(msg) => {
+-                        // A complete wrapper consumes 24 + body_len bytes; drain
+-                        // exactly that, preserving any bytes of the next message.
+-                        let consumed = (XPC_WRAPPER_LEN + xpc_body_len(buf)).min(buf.len());
+-                        buf.drain(..consumed);
+-                        Some(msg)
+-                    }
+-                    // Not enough bytes yet: fall through to read another frame.
+-                    Err(IdeviceError::CdTunnel(CdTunnelError::SizeMismatch))
+-                    | Err(IdeviceError::NotEnoughBytes(..)) => None,
+-                    Err(e) => return Err(e),
+-                }
+-            };
+-
+-            match decoded {
++            match self.take_buffered(channel)? {
++                // Skip empty-dictionary keepalives and bodyless frames.
+                 Some(msg) => match msg.message {
+-                    // Skip empty-dictionary keepalives and bodyless frames.
+                     Some(inner) => {
+                         if let Some(d) = inner.as_dictionary()
+                             && d.is_empty()
+@@ -238,6 +326,44 @@
+         }
+     }
+ 
++    /// Pushes the payload of a file transfer we announced in an earlier request.
++    pub async fn send_file_transfer(
++        &mut self,
++        transfer_id: u64,
++        data: &[u8],
++    ) -> Result<(), IdeviceError> {
++        let stream_id = self.next_outbound_file_stream;
++        self.next_outbound_file_stream += 2;
++
++        self.h2_client.open_stream(stream_id).await?;
++
++        // The preamble is a DATA frame like any other, so it has to go through
++        // the flow-controlled send path: sending it unaccounted overruns the
++        // connection window once an earlier transfer has drained it, and the
++        // device answers with GOAWAY (FLOW_CONTROL_ERROR).
++        let preamble = XPCMessage::new(
++            Some(XPCFlag::FileTxStreamRequest | XPCFlag::AlwaysSet),
++            None,
++            Some(transfer_id),
++        )
++        .encode(transfer_id)?;
++        self.h2_client.send(preamble, stream_id).await?;
++        // Bound each batch separately so a slow but progressing upload can
++        // finish. Drop the stream on timeout, never replay a partial frame.
++        for batch in data.chunks(256 * 1024) {
++            tokio::time::timeout(
++                std::time::Duration::from_secs(12),
++                self.h2_client.send(batch.to_vec(), stream_id),
++            )
++            .await
++            .map_err(|_| IdeviceError::Socket(std::io::ErrorKind::TimedOut.into()))??;
++        }
++        self.h2_client
++            .send_end_stream(Vec::new(), stream_id)
++            .await?;
++        Ok(())
++    }
++
+     pub async fn open_file_stream_for_response(
+         &mut self,
+         stream_id: u32,
+--- a/Rust/Cargo.lock
++++ b/Rust/Cargo.lock
+@@ -279,6 +279,7 @@
+  "plist",
+  "serde",
+  "serde_json",
++ "sha2",
+  "socket2",
+  "tokio",
+  "uuid",
+@@ -544,6 +545,7 @@
+  "tracing",
+  "uuid",
+  "web-time",
++ "webpki-roots",
+  "x25519-dalek",
+  "zeroize",
+ ]
+@@ -1418,6 +1420,15 @@
+ dependencies = [
+  "js-sys",
+  "wasm-bindgen",
++]
++
++[[package]]
++name = "webpki-roots"
++version = "1.0.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
++dependencies = [
++ "rustls-pki-types",
+ ]
+ 
+ [[package]]
+--- a/Rust/DeviceHubFFI/src/protocol.rs
++++ b/Rust/DeviceHubFFI/src/protocol.rs
+@@ -366,6 +366,11 @@
+     let raw_stream = tunnel.into_inner();
+     let mut adapter = tcp::adapter::Adapter::new(Box::new(raw_stream), client_ip, server_ip);
+     adapter.set_mss(maximum_segment_size);
++    // Keep the local packet tunnel responsive to ACKs during the DDI upload.
++    // Pair Verify and normal screen sessions retain their original window.
++    if phone_ddi::pending(&operation.target.device_id) {
++        adapter.set_send_window(32 * 1024);
++    }
+     let mut adapter = adapter.to_async_handle();
+ 
+     emitter.phase(
+@@ -401,7 +406,41 @@
+         DhConnectionPhase::PreparingDevice,
+         DhSessionState::Connected,
+     )?;
+-    let readiness = verify_developer_readiness(&mut adapter, &mut handshake).await?;
++    let token = phone_ddi::take(&operation.target.device_id);
++    let readiness = {
++        let budget = if token.is_some() { phone_ddi::PREPARATION_TIMEOUT } else { Duration::from_secs(120) };
++        let check = verify_developer_readiness(&mut adapter, &mut handshake, token);
++        let mut stop = cancellation.clone();
++        tokio::select! {
++            biased;
++            _ = async {
++                if let Some(rx) = stop.as_mut() {
++                    if !*rx.borrow() { let _ = rx.changed().await; }
++                } else { std::future::pending::<()>().await; }
++            } => return Ok(()),
++            result = tokio::time::timeout(budget, check) =>
++                result.map_err(|_|developer_image_unavailable())??,
++        }
++    };
++    // RSD services may appear only after installation. Revalidate the peer
++    // on the same paired tunnel before opening screen or input services.
++    if let Some(token) = token {
++        phone_ddi::report(token, phone_ddi::Stage::Controls);
++        handshake = tokio::time::timeout(RSD_TIMEOUT, async {
++            loop {
++                tokio::time::sleep(Duration::from_millis(350)).await;
++                if let Ok(stream) = adapter.connect(rsd_port).await {
++                    if let Ok(next) = RsdHandshake::new(stream).await {
++                        rsd_snapshot(&next, &operation.target)?;
++                        if [SCREENSHOT_SERVICE, UNIVERSAL_HID_SERVICE, INDIGO_HID_SERVICE, ORIENTATION_SERVICE]
++                            .iter().all(|name| next.services.contains_key(*name)) {
++                            return Ok::<_,PublicFailure>(next);
++                        }
++                    }
++                }
++            }
++        }).await.map_err(|_|developer_image_incompatible())??;
++    }
+ 
+     match operation.mode {
+         RemoteMode::ScreenshotProbe => {
+@@ -2251,10 +2289,11 @@
+ async fn verify_developer_readiness(
+     provider: &mut impl RsdProvider,
+     handshake: &mut RsdHandshake,
++    token: Option<u64>,
+ ) -> Result<DeveloperReady, PublicFailure> {
+     let service_name = ImageMounter::rsd_service_name();
+     if !handshake.services.contains_key(service_name.as_ref()) {
+-        return Err(developer_image_unavailable());
++        return Err(developer_image_incompatible());
+     }
+     let mut image_mounter = match tokio::time::timeout(
+         DEVELOPER_READINESS_TIMEOUT,
+@@ -2298,7 +2337,11 @@
+     .await
+     {
+-        Ok(Ok(true)) => Ok(DeveloperReady),
+-        Ok(Ok(false)) | Ok(Err(IdeviceError::NotFound)) => Err(developer_image_unavailable()),
++        // iOS 27 can still report a Personalized image after DDI removal.
++        Ok(Ok(true)) if handshake.services.contains_key(SCREENSHOT_SERVICE) => Ok(DeveloperReady),
++        Ok(Ok(_)) | Ok(Err(IdeviceError::NotFound)) => {
++            drop(image_mounter);
++            phone_ddi::prepare(provider, handshake, token).await
++        },
+         Ok(Err(error)) => Err(classify_developer_readiness_error(
+             DeveloperReadinessProbe::PersonalizedImageLookup,
+             error,
+@@ -4122,3 +4165,5 @@
+ }
+ 
+ include!("quick_launch.rs");
++
++include!("phone-ddi.rs");
+--- a/Rust/DeviceHubFFI/Cargo.toml
++++ b/Rust/DeviceHubFFI/Cargo.toml
+@@ -13,8 +13,9 @@
+ 
+ [dependencies]
+ crc32fast = "1.5"
++sha2 = "0.10"
+ ed25519-dalek = { version = "2.2", features = ["zeroize"] }
+-idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stream", "mobile_image_mounter"] }
++idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stream", "mobile_image_mounter", "tss"] }
+ plist = "1.10"
+ serde = { version = "1.0", features = ["derive"] }
+ serde_json = "1.0"
+--- a/Rust/DeviceHubFFI/include/device_hub_ffi.h
++++ b/Rust/DeviceHubFFI/include/device_hub_ffi.h
+@@ -7,6 +7,13 @@
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
++
++#include <stdbool.h>
++/* Reserve a device (zero means busy), arm at connect, finish only with the owning token. */
++uint64_t skyphone_prepare_ddi(const char *device);
++bool skyphone_arm_ddi(uint64_t token);
++uint8_t skyphone_ddi_stage(uint64_t token);
++void skyphone_finish_ddi(uint64_t token);
+ 
+ #if defined(__has_attribute)
+ #if __has_attribute(warn_unused_result)

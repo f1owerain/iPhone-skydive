@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Modified by f1owerain for iPhone-skydive. See CHANGELOG.md. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <!-- Standard encryption, no France distribution. Revisit when either changes. -->
+  <key>ITSAppUsesNonExemptEncryption</key><false/>
+  <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+  <key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
+  <key>CFBundleDisplayName</key><string>Skydive</string>
+  <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+  <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+  <key>CFBundleName</key><string>Skydive</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.30.0</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER).reply</string>
+    <key>CFBundleURLSchemes</key><array><string>skyphone-rocket-trial</string></array>
+  </dict></array>
+  <key>CFBundleVersion</key><string>118</string>
+  <key>SkyPhoneReviewCode</key><string>$(SKYPHONE_REVIEW_CODE)</string>
+  <key>UIBackgroundModes</key><array><string>audio</string><string>processing</string><string>screen-capture</string></array>
+  <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$(PRODUCT_BUNDLE_IDENTIFIER).probe.*</string></array>
+  <key>NSCameraUsageDescription</key><string>Skydive 使用视频组件共享屏幕，屏幕共享无需摄像头。你可以拒绝摄像头访问。</string>
+  <key>NSMicrophoneUsageDescription</key><string>实时会话期间，Skydive 会将你的语音发送给 OpenAI。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Skydive 通过本地网络查找并配对这台 iPhone，以便你用语音控制手机。</string>
+  <key>NSBonjourServices</key><array>
+    <string>_remotepairing-pairable-host._tcp</string>
+    <string>_remotepairing._tcp</string>
+    <string>_remotepairing-manual-pairing._tcp</string>
+  </array>
+  <key>NSSupportsLiveActivities</key><true/>
+  <key>NSSupportsLiveActivitiesFrequentUpdates</key><true/>
+  <key>UILaunchStoryboardName</key><string>Launch</string>
+  <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+  <key>UISupportedInterfaceOrientations</key><array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>UISupportedInterfaceOrientations~ipad</key><array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+  <key>LSRequiresIPhoneOS</key><true/>
+</dict></plist>

@@ -1,0 +1,18 @@
+cell-use
+Copyright 2026 Raynan Wuyep and cell-use contributors.
+
+Original project code is licensed under the Apache License, Version 2.0.
+Third-party components retain their own licenses and copyright notices.
+See THIRD_PARTY_NOTICES.md and Licenses/.
+
+Spoken replies include code adapted from Mobile Dive 1.0 (27), copyright
+2026 PallavAg, Apache License 2.0, https://github.com/PallavAg/mobile-dive
+(commit 2c44d55). See SkyVoice.txt for dependency and voice credits.
+
+iPhone-skydive community edition, 0.30.0 (118)
+Modified by f1owerain and contributors from anandx/skydive-ios,
+https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469
+Changes include Simplified Chinese localization, an external VPN handoff,
+removal of analytics and feedback uploads, session prompt options, input and
+shortcut changes, local diagnostics, original compass graphics and public
+build instructions. See CHANGELOG.md for details.

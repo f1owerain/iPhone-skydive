@@ -1,0 +1,81 @@
+# 更适合中国宝宝体质的iPhone-skydive
+<!-- Modified by f1owerain for iPhone-skydive. See CHANGELOG.md. -->
+
+<img src="Docs/Brand/icon.png" width="100" align="right" alt="蓝绿色罗盘图标">
+
+用中文告诉 Skydive 想做什么，它会根据共享的 iPhone 画面尝试轻点、滑动、输入文字或打开应用。这个社区版本基于 [anandx/skydive-ios](https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469)，提供简体中文界面、Shadowrocket 连接、可编辑提示词和本地诊断日志。
+
+**[下载最新版未签名 IPA](https://github.com/f1owerain/iPhone-skydive/releases/latest)**　·　[Windows 安装指南](Docs/Shadowrocket-安装说明.md)　·　[更新说明](CHANGELOG.md)　·　[常见问题与排查](Docs/诊断日志.md)
+
+> [!TIP]
+> **推荐使用默认提示词**，即「设置 → 内置提示词 → 手机操作说明」（第三档）。它会告诉模型这是 iPhone，并说明怎么回主屏幕、轻点、滑动和输入文字。第一次使用不用改设置。
+
+## 开始之前
+
+- 需要一台运行 **iOS 27 或更高版本**的 iPhone，开启 Wi-Fi 和开发者模式。准备一台 Windows 电脑和数据线即可按下方步骤签名。
+- 需要安装 **Shadowrocket（小火箭）**，支持本机回环路由。项目不提供代理服务、节点或订阅。
+- 需要有 Skydive 访问权限的 ChatGPT 账号和可用网络。第三方 iPhone 客户端的兼容性取决于服务端，安装成功不代表账号已获权限。参阅 [OpenAI 的 Skydive 使用和额度说明](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)。
+
+## 第一次安装
+
+1. 打开 [Releases](https://github.com/f1owerain/iPhone-skydive/releases/latest)，在 **Assets** 下下载以 `.ipa` 结尾的文件和 `SHA256SUMS`。GitHub 自动列出的 Source code 是源码，不能直接装到手机上。
+2. 在 Windows 上使用 [Sideloadly](https://sideloadly.io/) 和自己的 Apple 账号进行本地签名。安装后按 iPhone 的系统提示完成信任和开发者模式设置。个人免费签名通常每 7 天需要重新签名。
+3. 在小火箭的「设置 → 其他（杂项）」中打开「包含路由 10.7.0.1/32」，重新连接。Skydive 优先复用已验证的连接，必要时请求打开小火箭。切换回来后等待连接验证。
+4. 在 Skydive 里完成登录，进入「设置 → 手机控制」按引导配对。先运行「测试手机控制」，确认能看到应用内的轻点测试通过。
+5. 回到首页，点「开始共享」并批准系统提示。可以先试着说「打开计算器，帮我算 36 加 27」，观察屏幕结果。用完请结束会话。
+
+遇到安装、配对或准备设备的问题，请看[逐步安装说明](Docs/Shadowrocket-安装说明.md)。
+
+## 这版更新了什么
+
+| 改动 | 使用时的变化 |
+| --- | --- |
+| 简体中文界面 | 登录、配对、权限说明、共享引导、快捷指令、通知、实时活动和常见错误提示已汉化。模型回复和语音语言由各自的服务或语音引擎决定。 |
+| 小火箭连接 | 改用外部本机连接，移除内置隧道扩展与相关签名权限。已有可用连接时直接复用。 |
+| 四档提示词 | 可在应用里预览、修改、保存。会话使用 Windows 指令格式，移除了上游针对特定应用和回复方式的长篇附加规则。 |
+| 边缘点击 | 取消画面顶部 5.5% 和底部 5% 的固定限制，仍检查坐标、设备状态和画面时效。 |
+| 操作按钮 | 绑定「启动 Skydive」。已有会话时尽量留在当前应用，暂停时不会自动恢复。新会话仍需打开应用确认共享。 |
+| 本地诊断 | 默认开启，滚动保留最近 7 天，最多 100 MB。长按首页顶部的 Skydive 可标记问题，会话结束后手动导出。 |
+| 数据处理 | 移除上游新增的 Mixpanel 统计和作者反馈上传功能。公开版使用独立设计的罗盘图标、启动图和中文共享引导。 |
+
+## 四档提示词怎么选
+
+在「设置 → 内置提示词」里选择，点「保存」，从下一次新会话生效。
+
+| 选项 | 手机额外发送给模型的内容 |
+| --- | --- |
+| ① 不附加提示词 | 省略附加文字。模型可能按电脑界面理解屏幕。 |
+| ② 只说明是 iPhone | 只发送「这是一部 iPhone。」 |
+| **③ 手机操作说明（默认，推荐）** | 设备、画面尺寸、手势和按键对应关系。配对启动可用时也会说明怎么打开应用。 |
+| ④ 自定义 | 只发送你保存的文字。可从第三档点「复制到自定义并编辑」，再补充自己的偏好。 |
+
+想让助手尽量用中文回答，可以复制第三档，在末尾加上「请用简体中文回复。需要我帮忙时，简短说明一次原因，然后等我回应。」文字偏好不会增加本地语音引擎支持的语言。详见[提示词、手机操作与快捷按钮](Docs/Skydive-操作限制与快捷按钮.md)。
+
+## 隐私和安全
+
+> [!IMPORTANT]
+> 开始共享后，**屏幕画面和麦克风音频会发送给 OpenAI**，屏幕上弹出的通知也可能被看到。开始前请隐藏敏感通知。涉及付款、账号、删除等重要操作，请先停止共享并亲自核对。点击回执无法证明点中了预期目标。
+
+- 自定义提示词保存在本机。选中自定义模式建立会话时，正文会发送给 OpenAI。请勿填写密码、验证码或密钥。
+- 诊断日志记录时间、操作类别、状态和错误码等信息，不保存截图、录音、输入或回复原文、精确点击坐标和密钥。可在「设置 → 诊断日志」中关闭或清空。原有回复历史独立管理。
+- 长文字或中文输入可能临时使用剪贴板。异常中断时原内容可能无法恢复。
+- 反馈问题时说明版本、iOS 版本、提示词档位和复现步骤即可。**请勿把完整日志、配对文件、签名证书或账号信息发到公开 Issue。**
+
+## 从源码构建
+
+在 Apple 芯片 Mac 上安装 Xcode 27 和 iOS 27 SDK，准备 Git、Python 3、XcodeGen、ripgrep、Rustup 和 Cargo。克隆仓库后执行以下命令。
+
+```sh
+git clone https://github.com/f1owerain/iPhone-skydive.git
+cd iPhone-skydive
+python3 Scripts/codex-preflight.py
+bash Scripts/build-macos.sh
+```
+
+产物为 `.build/cell-use-demo-unsigned.ipa`。也可 Fork 到自己的公开仓库，在 Actions 中手动运行 **Build Skydive in Simplified Chinese**。工作流只允许公开仓库的 main 分支手动触发，无需填入苹果账号或签名凭据。参见[构建和验证](Docs/releasing.md)。
+
+## 来源与许可
+
+基于 [anandx/skydive-ios 0.30.0 (116)](https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469)，感谢 [cell-use](https://github.com/Raynan00/cell-use)、[DeviceHub](https://github.com/JaviSoto/device-hub-ios)、[idevice](https://github.com/jkcoxson/idevice)、[WebRTC](https://github.com/stasel/WebRTC)、[Mobile Dive](https://github.com/PallavAg/mobile-dive) 和 [Freefall](https://github.com/colonelpanic8/freefall/blob/main/docs/protocol.md) 等项目。
+
+代码沿用 [Apache-2.0](LICENSE)。请保留 [NOTICE](NOTICE) 与[第三方声明](THIRD_PARTY_NOTICES.md)。本项目由社区独立维护，与 OpenAI、Apple 和 Shadowrocket 无官方关联。产品名称与商标归各权利人所有。

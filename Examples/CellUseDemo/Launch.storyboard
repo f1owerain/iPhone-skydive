@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Modified by f1owerain for iPhone-skydive. See CHANGELOG.md. -->
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="23000" targetRuntime="iOS.CocoaTouch" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" initialViewController="launch-vc">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies><deployment identifier="iOS"/><plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23000"/></dependencies>
+    <scenes>
+        <scene sceneID="launch-scene">
+            <objects>
+                <viewController id="launch-vc" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="root">
+                        <rect key="frame" x="0" y="0" width="393" height="852"/>
+                        <subviews>
+                            <imageView clipsSubviews="YES" contentMode="scaleAspectFill" image="LaunchSky" translatesAutoresizingMaskIntoConstraints="NO" id="sky">
+                                <rect key="frame" x="0" y="0" width="393" height="852"/>
+                            </imageView>
+                            <imageView contentMode="scaleAspectFit" image="LaunchBloom" translatesAutoresizingMaskIntoConstraints="NO" id="bloom">
+                                <rect key="frame" x="55" y="249.5" width="283" height="283"/>
+                            </imageView>
+                            <label opaque="NO" text="Skydive" textAlignment="center" translatesAutoresizingMaskIntoConstraints="NO" id="wordmark">
+                                <rect key="frame" x="119.5" y="552.5" width="154" height="50"/>
+                                <color key="backgroundColor" white="0" alpha="0" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                                <fontDescription key="fontDescription" type="system" weight="bold" pointSize="42"/>
+                                <color key="textColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                            </label>
+                        </subviews>
+                        <constraints>
+                            <constraint firstItem="sky" firstAttribute="top" secondItem="root" secondAttribute="top" id="top"/>
+                            <constraint firstItem="sky" firstAttribute="bottom" secondItem="root" secondAttribute="bottom" id="bottom"/>
+                            <constraint firstItem="sky" firstAttribute="leading" secondItem="root" secondAttribute="leading" id="left"/>
+                            <constraint firstItem="sky" firstAttribute="trailing" secondItem="root" secondAttribute="trailing" id="right"/>
+                            <constraint firstItem="bloom" firstAttribute="centerX" secondItem="root" secondAttribute="centerX" id="x"/>
+                            <constraint firstItem="bloom" firstAttribute="centerY" secondItem="root" secondAttribute="centerY" constant="-35" id="y"/>
+                            <constraint firstItem="bloom" firstAttribute="width" secondItem="root" secondAttribute="width" multiplier="0.72" priority="999" id="width"/>
+                            <constraint firstItem="bloom" firstAttribute="height" relation="lessThanOrEqual" secondItem="root" secondAttribute="height" multiplier="0.60" id="heightLimit"/>
+                            <constraint firstItem="bloom" firstAttribute="height" secondItem="bloom" secondAttribute="width" id="square"/>
+                            <constraint firstItem="wordmark" firstAttribute="centerX" secondItem="bloom" secondAttribute="centerX" id="titleX"/>
+                            <constraint firstItem="wordmark" firstAttribute="height" constant="50" id="titleHeight"/>
+                            <constraint firstItem="wordmark" firstAttribute="top" secondItem="bloom" secondAttribute="bottom" constant="20" id="titleY"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="first" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources><image name="LaunchSky" width="430" height="932"/><image name="LaunchBloom" width="300" height="300"/></resources>
+</document>

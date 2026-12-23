@@ -1,0 +1,6 @@
+[package]
+name="parking-test"
+version="0.0.1"
+edition="2024"
+[dependencies]
+tokio={version="1.53",features=["sync","time","rt","macros","test-util"]}

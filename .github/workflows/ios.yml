@@ -1,0 +1,72 @@
+name: Build Skydive in Simplified Chinese
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_build:
+        description: "Build an unsigned IPA on a standard macOS runner in a public repository."
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: skyphone-ios
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: inputs.confirm_build && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Chinese UI and permissions
+        run: |
+          python3 Scripts/check-shadowrocket.py
+          python3 Scripts/test-support.py
+          python3 Scripts/test-bootstrap.py
+      - name: Prepare build tools
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v rg >/dev/null || brew install ripgrep
+          if ! command -v rustup >/dev/null; then
+            brew install rustup
+            echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Check prompt options and on-device log storage
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          bash Scripts/test-session-options.sh
+          bash Scripts/test-support-log.sh
+      - name: Build release IPA without signing credentials
+        id: release
+        run: bash Scripts/build-macos.sh
+      - name: Verify archive and generate checksum
+        run: |
+          set -euo pipefail
+          cd .build
+          unzip -tq cell-use-demo-unsigned.ipa
+          mv cell-use-demo-unsigned.ipa Skydive-zh-Hans-118-unsigned.ipa
+          shasum -a 256 Skydive-zh-Hans-118-unsigned.ipa > SHA256SUMS
+      - name: Save unsigned IPA for local signing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Skydive-zh-Hans-unsigned
+          path: |
+            .build/Skydive-zh-Hans-118-unsigned.ipa
+            .build/SHA256SUMS
+          include-hidden-files: true
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
