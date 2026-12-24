@@ -91,7 +91,12 @@ actor GlideAgent: PhoneAgent {
             request.setValue("Bearer " + key, forHTTPHeaderField:"Authorization")
             request.setValue("application/json", forHTTPHeaderField:"Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
-            let (data, response) = try await URLSession.shared.data(for: request)
+            #if SKYDIVE_EMBEDDED_VPN
+            let http = await ChatHTTP.session(.shared)
+            #else
+            let http = URLSession.shared
+            #endif
+            let (data, response) = try await http.data(for: request)
             try Task.checkCancellation()
             guard let status = (response as? HTTPURLResponse)?.statusCode, status == 200 else {
                 throw Failure.http((response as? HTTPURLResponse)?.statusCode ?? 0)

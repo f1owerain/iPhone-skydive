@@ -23,6 +23,11 @@ public final class CellUseTunnelController {
 
     private var sharedRoute: ExistingLocalRoute.Route?
     public var usingExistingRoute: Bool { sharedRoute != nil }
+    public var configuredScope: TunnelScope? {
+        guard let tunnel = manager?.protocolConfiguration as? NETunnelProviderProtocol else { return nil }
+        return TunnelScope(rawValue: tunnel.providerConfiguration?["skydive.mode"] as? String ?? "local")
+    }
+
     public var status: NEVPNStatus {
         if let sharedRoute { return ExistingLocalRoute.current() == sharedRoute ? .connected : .disconnected }
         return manager?.connection.status ?? .invalid
@@ -66,6 +71,7 @@ public final class CellUseTunnelController {
     /// The timeout covers tunnel startup, not time spent in the system consent dialog.
     public func connect(configuration: TunnelConfiguration = .standard,
                         displayName: String = "cell-use local connection",
+                        launch: TunnelLaunch = .local,
                         eligible: @MainActor () -> Bool = { true },
                         confirmSwitch: @MainActor () async -> Bool = { false }) async throws {
         guard !busy else { throw TunnelError.operationInProgress }
@@ -74,6 +80,7 @@ public final class CellUseTunnelController {
         cancelled = false
         defer { busy = false }
 
+        if launch.scope != .local && configuration != .standard { throw TunnelError.invalidConfiguration }
         sharedRoute = nil
         let manager = try await findProfile() ?? NETunnelProviderManager()
         self.manager = manager
@@ -91,12 +98,12 @@ public final class CellUseTunnelController {
             candidates: ExistingLocalRoute.activeTunnels,
             reuse: {
                 try self.checkCancellation()
-                if try await self.reuseOwnProfile(manager, matching: configuration) { return true }
-                guard configuration == .standard else { return false }
+                if try await self.reuseOwnProfile(manager, matching: configuration, scope: launch.scope) { return true }
+                guard launch.scope == .local, configuration == .standard else { return false }
                 let shared = await ExistingLocalRoute.verify()
                 try self.checkCancellation()
                 // Status can change while the round-trip probe is in flight.
-                if try await self.reuseOwnProfile(manager, matching: configuration) { return true }
+                if try await self.reuseOwnProfile(manager, matching: configuration, scope: launch.scope) { return true }
                 guard let shared else { return false }
                 self.sharedRoute = shared
                 return true
@@ -108,7 +115,9 @@ public final class CellUseTunnelController {
         let tunnel = NETunnelProviderProtocol()
         tunnel.providerBundleIdentifier = providerBundleIdentifier
         tunnel.serverAddress = configuration.deviceAddress
-        tunnel.providerConfiguration = configuration.providerValues
+        var persisted = configuration.providerValues
+        persisted["skydive.mode"] = launch.scope.rawValue
+        tunnel.providerConfiguration = persisted
         tunnel.disconnectOnSleep = false
         manager.protocolConfiguration = tunnel
         manager.localizedDescription = displayName
@@ -124,12 +133,17 @@ public final class CellUseTunnelController {
         guard manager.isEnabled, !manager.isOnDemandEnabled,
               let saved = manager.protocolConfiguration as? NETunnelProviderProtocol,
               saved.providerBundleIdentifier == providerBundleIdentifier,
+              configuredScope == launch.scope,
               (try? TunnelConfiguration(providerValues: saved.providerConfiguration)) == configuration
         else { throw TunnelError.configurationInUse }
-        if try await reuseOwnProfile(manager, matching: configuration) { return }
+        if try await reuseOwnProfile(manager, matching: configuration, scope: launch.scope) { return }
         try checkCancellation()
         guard eligible(), approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
-        try manager.connection.startVPNTunnel()
+        if launch.scope == .local {
+            try manager.connection.startVPNTunnel()
+        } else {
+            try manager.connection.startVPNTunnel(options: launch.options)
+        }
         manualStartGeneration &+= 1
         do {
             try await waitUntilConnected(manager)
@@ -140,11 +154,13 @@ public final class CellUseTunnelController {
     }
 
     private func reuseOwnProfile(_ manager: NETunnelProviderManager,
-                                 matching configuration: TunnelConfiguration) async throws -> Bool {
+                                 matching configuration: TunnelConfiguration, scope: TunnelScope) async throws -> Bool {
         switch manager.connection.status {
         case .connected, .connecting, .reasserting:
             let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol
-            guard tunnel?.providerBundleIdentifier == providerBundleIdentifier,
+            // A different node can never be substituted into a running profile.
+            guard scope == .local, configuredScope == .local,
+                  tunnel?.providerBundleIdentifier == providerBundleIdentifier,
                   (try? TunnelConfiguration(providerValues: tunnel?.providerConfiguration)) == configuration
             else { throw TunnelError.configurationInUse }
             try await waitUntilConnected(manager)
@@ -159,7 +175,7 @@ public final class CellUseTunnelController {
     public func renewStalledRoute(until deadline: ContinuousClock.Instant,
                                   eligible: @MainActor () -> Bool) async throws -> Bool {
         try checkCancellation()
-        guard sharedRoute == nil, !busy, let manager, manager.isEnabled, !manager.isOnDemandEnabled,
+        guard sharedRoute == nil, configuredScope == .local, !busy, let manager, manager.isEnabled, !manager.isOnDemandEnabled,
               let tunnel = manager.protocolConfiguration as? NETunnelProviderProtocol,
               tunnel.providerBundleIdentifier == providerBundleIdentifier,
               (try? TunnelConfiguration(providerValues:tunnel.providerConfiguration)) == .standard,
@@ -194,7 +210,7 @@ public final class CellUseTunnelController {
     /// enable, or rewrite a profile, or reverse an explicit disconnect.
     public func recoverInterruptedStart() async throws -> Bool {
         try checkCancellation()
-        guard sharedRoute == nil, !busy, let manager else { return false }
+        guard sharedRoute == nil, configuredScope == .local, !busy, let manager else { return false }
         busy = true
         defer { busy = false }
         try await manager.loadFromPreferences()

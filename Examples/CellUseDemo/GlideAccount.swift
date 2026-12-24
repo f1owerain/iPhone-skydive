@@ -136,7 +136,14 @@ struct SessionVault: SessionStorage {
 @MainActor @Observable final class GlideAccount {
     private let issuer = "https://auth.openai.com"
     private let client = "app_EMoamEEZ73f0CkXaXp7hrann"
-    private let http: URLSession
+    private let directHTTP: URLSession
+    private var http: URLSession {
+        #if SKYDIVE_EMBEDDED_VPN
+        return ChatHTTP.session(directHTTP)
+        #else
+        return directHTTP
+        #endif
+    }
     private let vault: any SessionStorage
     private var session: GlideSession?
 
@@ -144,7 +151,7 @@ struct SessionVault: SessionStorage {
          vault: any SessionStorage = SessionVault()) {
         self.vault = vault
         self.session = session
-        self.http = http
+        self.directHTTP = http
     }
 
     func restoreIfNeeded() {

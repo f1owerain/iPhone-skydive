@@ -27,6 +27,19 @@ public struct TunnelConfiguration: Equatable, Sendable {
         return address
     }
 
+    // The standard peer must never overlap a route excluded for direct LAN access.
+    // Partition 10/8 along its bits, keeping only the sibling of each path to the peer.
+    package static let privateTenExclusions: [(String, String)] = {
+        func dotted(_ address: UInt32) -> String {
+            [24, 16, 8, 0].map { String((address >> $0) & 255) }.joined(separator: ".")
+        }
+        let peer = octets(standard.deviceAddress)!.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        return (0..<24).map { bit in
+            let mask = UInt32.max << bit
+            return (dotted((peer ^ (1 << bit)) & mask), dotted(mask))
+        }
+    }()
+
     package var providerValues: [String: String] {
         ["cellUseTunnelVersion": "1", "interfaceAddress": interfaceAddress,
          "deviceAddress": deviceAddress]
@@ -76,5 +89,87 @@ public enum TunnelError: Error, Equatable, Sendable, LocalizedError {
         case .connectionStopped: "隧道在连接完成前已停止。"
         case .packetWriteFailed: "系统无法接收隧道数据包。"
         }
+    }
+}
+
+/// Only the non-secret mode is persisted by NetworkExtension. Outbound
+/// credentials travel once from the host to its own provider at manual start.
+public enum TunnelScope: String, Sendable, CaseIterable {
+    case local, rules, global, chat
+}
+
+public struct InternetPolicy: Codable, Equatable, Sendable {
+    public enum LAN: String, Codable, CaseIterable, Sendable { case direct, proxy, block }
+    public enum DNS: String, Codable, CaseIterable, Sendable { case cloudflare, quad9, system }
+    public enum IPv6: String, Codable, CaseIterable, Sendable { case proxy, block, system }
+    public var lan: LAN = .direct
+    public var dns: DNS = .cloudflare
+    public var ipv6: IPv6 = .proxy
+    public var udp = true
+    public var resetOnChange = true
+    public init() {}
+    public var flags: Int32 {
+        (lan == .proxy ? 1 : 0) | (udp ? 2 : 0) | (ipv6 == .proxy ? 4 : 0)
+    }
+}
+
+public struct TunnelLaunch: Sendable {
+    public var policy = InternetPolicy()
+    public var rules = Data()
+    public let scope: TunnelScope
+    public let node: Data
+    public let port: UInt16
+    public let credential: String
+    public static let local = TunnelLaunch()
+
+    private init() {
+        scope = .local
+        node = Data()
+        port = 0
+        credential = ""
+    }
+
+    public init(scope: TunnelScope, node: Data, port: UInt16 = 0, credential: String = "") throws {
+        guard scope != .local, !node.isEmpty, node.count <= 12288,
+              scope == .chat ? (port >= 49152 && credential.utf8.count == 36 && UUID(uuidString: credential) != nil)
+                             : (port == 0 && credential.isEmpty)
+        else { throw TunnelError.invalidConfiguration }
+        self.scope = scope
+        self.node = node
+        self.port = port
+        self.credential = credential
+    }
+
+    package var options: [String: NSObject] {
+        ["skydive.rules": rules as NSData, "skydive.node": node as NSData, "skydive.port": NSNumber(value: port),
+         "skydive.policy": ((try? JSONEncoder().encode(policy)) ?? Data()) as NSData,
+         "skydive.credential": credential as NSString, "skydive.mode": scope.rawValue as NSString]
+    }
+
+    package static func read(values: [String: Any]?, options: [String: NSObject]?) throws -> Self {
+        guard let scope = TunnelScope(rawValue: values?["skydive.mode"] as? String ?? "local") else {
+            throw TunnelError.invalidConfiguration
+        }
+        if scope == .local {
+            guard options?["skydive.node"] == nil else { throw TunnelError.invalidConfiguration }
+            return .local
+        }
+        guard options?["skydive.mode"] as? String == scope.rawValue,
+              let node = options?["skydive.node"] as? Data,
+              let number = options?["skydive.port"] as? NSNumber,
+              let port = UInt16(exactly: number.intValue),
+              let secret = options?["skydive.credential"] as? String else {
+            throw TunnelError.invalidConfiguration
+        }
+        guard let data = options?["skydive.policy"] as? Data, data.count <= 1024,
+              let policy = try? JSONDecoder().decode(InternetPolicy.self, from: data)
+        else { throw TunnelError.invalidConfiguration }
+        var launch = try Self(scope: scope, node: node, port: port, credential: secret)
+        guard let rules = options?["skydive.rules"] as? Data,
+              scope == .rules ? (2...131072).contains(rules.count) : rules.isEmpty
+        else { throw TunnelError.invalidConfiguration }
+        launch.rules = rules
+        launch.policy = policy
+        return launch
     }
 }

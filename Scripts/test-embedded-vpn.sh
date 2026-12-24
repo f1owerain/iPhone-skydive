@@ -24,7 +24,12 @@ public enum NEVPNStatus { case connected, reasserting, connecting, disconnecting
 @MainActor final class Connection {
     var status = NEVPNStatus.disconnected
     var starts = 0, stops = 0
-    func startVPNTunnel() throws { starts += 1; status = .connected }
+    var lastOptions: [String: NSObject]?
+    func startVPNTunnel(options: [String: NSObject]? = nil) throws {
+        lastOptions = options
+        starts += 1
+        status = .connected
+    }
     func stopVPNTunnel() { stops += 1; status = .disconnected }
 }
 @MainActor final class NETunnelProviderManager {
@@ -97,6 +102,48 @@ public enum NEVPNStatus { case connected, reasserting, connecting, disconnecting
         precondition(status == .connected)
         try reopened.stopOwnProfile()
         precondition(own.connection.stops == 1 && other.connection.stops == 0)
+        Local.echo = .init(index: 19, address: 1)
+        let payload = Data("only-in-start-options".utf8)
+        var covered: UInt64 = 0
+        let peer = inet_addr("10.7.0.1")
+        for (address, mask) in TunnelConfiguration.privateTenExclusions {
+            let bits = inet_addr(mask)
+            precondition(address.hasPrefix("10.") && (peer & bits) != inet_addr(address))
+            covered += 1 << (32 - bits.nonzeroBitCount)
+        }
+        precondition(covered == (1 << 24) - 1)
+        let next = try TunnelLaunch(scope: .global, node: payload)
+        try await reopened.connect(launch: next, confirmSwitch: { true })
+        precondition(own.connection.starts == 2 && !reopened.usingExistingRoute)
+        let settings = (own.protocolConfiguration as! NETunnelProviderProtocol).providerConfiguration!
+        precondition(!settings.description.contains("only-in-start-options") && settings["skydive.node"] == nil)
+        let passed = try TunnelLaunch.read(values: settings, options: own.connection.lastOptions)
+        precondition(passed.scope == .global && passed.node == payload)
+        do { _ = try TunnelLaunch.read(values: settings, options: nil); fatalError() }
+        catch TunnelError.invalidConfiguration {}
+        do { try await reopened.connect(launch: next); fatalError() }
+        catch TunnelError.configurationInUse {}
+        try reopened.stopOwnProfile()
+        let chat = try TunnelLaunch(scope: .chat, node: payload, port: 55555, credential: UUID().uuidString)
+        try await reopened.connect(launch: chat, confirmSwitch: { true })
+        let chatSettings = (own.protocolConfiguration as! NETunnelProviderProtocol).providerConfiguration!
+        let received = try TunnelLaunch.read(values: chatSettings, options: own.connection.lastOptions)
+        precondition(received.credential == chat.credential && received.port == chat.port && !chatSettings.description.contains(chat.credential))
+        do { _ = try TunnelLaunch.read(values: settings, options: own.connection.lastOptions); fatalError() }
+        catch TunnelError.invalidConfiguration {}
+        try reopened.stopOwnProfile()
+        var rules = try TunnelLaunch(scope: .rules, node: payload)
+        rules.rules = Data("[]".utf8)
+        rules.policy.lan = .block
+        try await reopened.connect(launch: rules, confirmSwitch: { true })
+        let ruleSettings = (own.protocolConfiguration as! NETunnelProviderProtocol).providerConfiguration!
+        let forwarded = try TunnelLaunch.read(values: ruleSettings, options: own.connection.lastOptions)
+        precondition(forwarded.rules == rules.rules && forwarded.policy.lan == .block && ruleSettings["skydive.rules"] == nil)
+        rules.rules = Data(count: 131073)
+        do { _ = try TunnelLaunch.read(values: ruleSettings, options: rules.options); fatalError() }
+        catch TunnelError.invalidConfiguration {}
+        print("TUN rule transfer, rule size cap and LAN policy passed")
+        print("Scoped and global options, stale mode rejection, no credential persistence and explicit restart passed")
         Manager.saved.append(own)
         do { _ = try await reopened.refreshOwnStatus(); fatalError() } catch TunnelError.invalidConfiguration {}
         print("Embedded VPN: reuse, refusal, foreground, consent race, duplicate starts, cold stop and profile isolation passed")

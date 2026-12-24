@@ -45,6 +45,15 @@ struct LocalVPNView: View {
     @State private var downloading = false
     #if SKYDIVE_EMBEDDED_VPN
     @State private var ownStatus: NEVPNStatus?
+    @State private var book = SubscriptionBook()
+    @State private var importing = false
+    @AppStorage("skydive.internet.choice") private var choice: InternetChoice = .rules
+    @AppStorage("skydive.internet.lan") private var lan: InternetPolicy.LAN = .direct
+    @AppStorage("skydive.internet.dns") private var dns: InternetPolicy.DNS = .cloudflare
+    @AppStorage("skydive.internet.ipv6") private var ipv6: InternetPolicy.IPv6 = .proxy
+    @AppStorage("skydive.internet.udp") private var udp = true
+    @AppStorage("skydive.internet.paths") private var resetOnChange = true
+    @AppStorage("skydive.internet.importRules") private var importRules = true
     #endif
 
     private enum Action {
@@ -67,7 +76,7 @@ struct LocalVPNView: View {
             switch self {
             case .internet: "将请求小火箭连接外网代理，当前本机 VPN 可能断开。手机控制需要重新验证。"
             #if SKYDIVE_EMBEDDED_VPN
-            case .start: "系统可能断开小火箭。内置 VPN 仅回送本机控制流量，不代理 ChatGPT。切换后请重新确认外网可用。"
+            case .start: "启动前请核对所选模式。"
             case .stop: "只停止这个版本的 Skydive 本机 VPN。需要代理时，请再手动切回小火箭。"
             #endif
             }
@@ -78,6 +87,8 @@ struct LocalVPNView: View {
         let id = UUID()
         let action: Action
         let context: VPNChangeContext
+        let launch: TunnelLaunch
+        let warning: String
     }
 
     private var idle: Bool { operation == nil && !checking && phase == .active && !setup }
@@ -86,7 +97,32 @@ struct LocalVPNView: View {
     private func request(_ action: Action) {
         guard idle, model.canEditPeer, pending == nil else { return }
         do {
-            pending = Request(action: action, context: try ShadowrocketConnection.switchContext())
+            let context = try ShadowrocketConnection.switchContext()
+            var launch = TunnelLaunch.local
+            var warning = action.warning
+            #if SKYDIVE_EMBEDDED_VPN
+            if action == .start {
+                guard editable, standardPeer, choice != .external else { return }
+                do { launch = try book.launch(choice) }
+                catch { message = error.localizedDescription; return }
+                launch.policy.lan = lan
+                launch.policy.ipv6 = ipv6
+                launch.policy.udp = udp
+                launch.policy.dns = dns
+                launch.policy.resetOnChange = resetOnChange
+                if choice == .rules && !importRules { launch.rules = Data("[]".utf8) }
+                warning = choice.label + "\n" + choice.warning
+                if choice.needsNode { warning += "\n节点 · " + (book.active?.name ?? "") }
+                if choice == .rules {
+                    warning += "\n采用 \(importRules ? book.ruleCount : 0) 条订阅规则，未匹配时国内直连，其余走节点。"
+                }
+                if choice == .rules || choice == .global {
+                    if lan == .proxy { warning += "\n注意，私网目标也会发给节点。" }
+                    if ipv6 == .system || dns == .system { warning += "\n系统 DNS 或 IPv6 可能绕过节点。" }
+                }
+            }
+            #endif
+            pending = Request(action: action, context: context, launch: launch, warning: warning)
         } catch {
             message = "无法确认当前 VPN 路径。请稍后重新检查。"
         }
@@ -117,8 +153,15 @@ struct LocalVPNView: View {
                 #if SKYDIVE_EMBEDDED_VPN
                 case .start:
                     guard standardPeer else { throw TunnelError.invalidConfiguration }
-                    try await model.embeddedVPN.connect(displayName: "Skydive 本机连接",
-                        eligible: { eligible() }, confirmSwitch: { eligible() })
+                    try ChatHTTP.arm(request.launch)
+                    do {
+                        try await model.embeddedVPN.connect(displayName: "Skydive 本机连接", launch: request.launch,
+                            eligible: { eligible() }, confirmSwitch: { eligible() })
+                    } catch {
+                        if request.launch.scope == .chat { ChatHTTP.clear() }
+                        throw error
+                    }
+                    if request.launch.scope != .chat { ChatHTTP.clear() }
                     message = model.embeddedVPN.usingExistingRoute
                         ? "发现可复用的回环，已保留原 VPN。"
                         : "内置 VPN 已连接。仍需检验回环、原生配对和画面。"
@@ -126,6 +169,7 @@ struct LocalVPNView: View {
                     _ = try await model.embeddedVPN.refreshOwnStatus()
                     guard eligible() else { throw TunnelError.configurationInUse }
                     try model.embeddedVPN.stopOwnProfile()
+                    ChatHTTP.clear()
                     message = "已请求停止内置 VPN。"
                 #endif
                 }
@@ -173,14 +217,15 @@ struct LocalVPNView: View {
         checking = true
         echo = nil
         defer { checking = false }
-        model.checkVPNReachability()
         async let interfaces = CellularStartup.Path.sample()
         async let cached = DDIPrefetch.isCached()
         #if SKYDIVE_EMBEDDED_VPN
         let status = try? await model.embeddedVPN.refreshOwnStatus()
         guard !Task.isCancelled else { return }
         ownStatus = status
+        if status == .disconnected || status == .invalid { ChatHTTP.clear() }
         #endif
+        model.checkVPNReachability()
         let peer = model.vpnPeer
         let result = await ShadowrocketConnection.inspectRoute(peer: peer)
         let available = await interfaces
@@ -192,6 +237,69 @@ struct LocalVPNView: View {
     }
 
     #if SKYDIVE_EMBEDDED_VPN
+    private var editable: Bool {
+        idle && model.canEditPeer && (ownStatus == .invalid || ownStatus == .disconnected)
+    }
+
+    private func updateBook() {
+        guard editable, pending == nil else { return }
+        importing = true
+        operation = Task { @MainActor in
+            defer { operation = nil; importing = false }
+            await book.update()
+        }
+    }
+
+    private var modes: some View {
+        Section("内置 VPN 和外网") {
+            Picker("使用方式", selection: $choice) {
+                ForEach(InternetChoice.allCases) { option in Text(option.label).tag(option) }
+            }.pickerStyle(.navigationLink).disabled(!editable)
+            if choice == .rules && !importRules {
+                Text("ChatGPT 优先走节点。使用内置国内域名和 IP 表，国内直连，其他走所选节点。")
+            } else { Text(choice.explanation) }
+            if ownStatus == .connected, let scope = model.embeddedVPN.configuredScope {
+                Text("当前模式 · " + InternetChoice(scope: scope).label + "。请先停止内置 VPN 再更改。")
+            }
+        }
+        if choice != .local {
+            SubscriptionSection(book: book, external: choice == .external, editing: editable,
+                downloading: importing, update: updateBook, cancel: { operation?.cancel() })
+        }
+        if choice == .rules || choice == .global {
+            Section("虚拟网卡（TUN）") {
+                if choice == .rules {
+                    Toggle("优先使用订阅规则", isOn: $importRules)
+                    Text("IP 归属和域名表均为离线估计。加密 DNS、隐藏域名或共用 IP 可能影响匹配。")
+                }
+                DisclosureGroup("高级分流选项") {
+                    Picker("局域网", selection: $lan) {
+                        Text("直连").tag(InternetPolicy.LAN.direct)
+                        Text("阻止").tag(InternetPolicy.LAN.block)
+                        Text("走节点").tag(InternetPolicy.LAN.proxy)
+                    }
+                    Text("直连便于访问打印机和家中设备。阻止可减少私网访问。走节点可访问远端私网，但节点会看到目标地址。配对和控制回环始终留在本机。")
+                    Picker("DNS", selection: $dns) {
+                        Text("经节点到 Cloudflare").tag(InternetPolicy.DNS.cloudflare)
+                        Text("经节点到 Quad9").tag(InternetPolicy.DNS.quad9)
+                        Text("沿用系统设置").tag(InternetPolicy.DNS.system)
+                    }
+                    Text("经节点解析有助于域名分流。系统解析更适合内部域名，查询可能通过本地网络。")
+                    Picker("IPv6", selection: $ipv6) {
+                        Text("跟随 TUN").tag(InternetPolicy.IPv6.proxy)
+                        Text("阻止").tag(InternetPolicy.IPv6.block)
+                        Text("交给系统").tag(InternetPolicy.IPv6.system)
+                    }
+                    Text("交给系统可能绕过规则。阻止可能影响仅有 IPv6 的服务。")
+                    Toggle("转发 UDP", isOn: $udp)
+                    Text("实时语音建议开启。关闭会阻止隧道内除 DNS 外的 UDP，部分服务可能无法使用。")
+                    Toggle("换网后重建外网连接", isOn: $resetOnChange)
+                    Text("切换 Wi-Fi 和蜂窝数据时清理旧连接。关闭可保留原连接，但失效连接可能要等超时。")
+                }
+            }.disabled(!editable)
+        }
+    }
+
     private var ownLabel: String {
         switch ownStatus {
         case .connected: "已连接"
@@ -211,11 +319,14 @@ struct LocalVPNView: View {
             if ownStatus == .connected || ownStatus == .reasserting {
                 Button(Action.stop.title, role: .destructive) { request(.stop) }
                     .disabled(!idle || !model.canEditPeer)
+            } else if choice == .external {
+                Button(Action.internet.title) { request(.internet) }
+                    .disabled(!idle || !model.canEditPeer)
             } else {
                 Button(Action.start.title) { request(.start) }
-                    .disabled(!idle || !model.canEditPeer || !standardPeer || ownStatus == .connecting || ownStatus == .disconnecting)
+                    .disabled(!editable || !standardPeer || (choice.needsNode && (!book.matches || book.active == nil)))
             }
-            Text("需要主应用和扩展都具备 Packet Tunnel 权限。允许系统添加 VPN 配置后，只有发往 10.7.0.1 的本机流量会进入隧道。")
+            Text("主应用和扩展都需签署 Packet Tunnel 权限。只有点启动并确认后才会切换。10.7.0.1 只用于本机控制。")
             #else
             Text("免费签名版").font(.headline)
             Text("免费 Apple ID 无法签署 VPN 扩展。可先在上游 TestFlight 版的手机设置中授权本机 VPN，再返回本应用检测。开启它可能断开小火箭。")
@@ -280,23 +391,32 @@ struct LocalVPNView: View {
                 Text("首次设置时，可在小火箭仍连接时下载。已准备好手机可跳过。仅缓存本应用的公开文件，不发起配对。设备授权时仍可能需要联网。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            #if SKYDIVE_EMBEDDED_VPN
+            modes
+            #endif
             localSection
             checks
+            #if SKYDIVE_EMBEDDED_VPN
+            Section("Wi-Fi 和蜂窝数据") {
+                Text("在系统设置中允许 Skydive 使用蜂窝数据。先确认本机回环和 ChatGPT，再连接手机。切换网络后可重新检测。若仅蜂窝数据下原生验证失败，请保留配对并查看网络诊断。")
+            }
+            #else
             Section("只有蜂窝数据时") {
                 Text("先保持 5G 或 4G 开启。若回环已通过但已配对手机仍连接失败，可在控制中心暂时关闭蜂窝数据，保持本机 VPN，返回点“重新检测”后连接手机。")
                 Text("画面和触控就绪后，保持会话并恢复蜂窝数据。重新确认回环和 ChatGPT 均可用，再回主页手动开始共享。此方法仍需真机验证。")
             }
+            #endif
             Section("外网代理") {
                 Button(Action.internet.title) { request(.internet) }
                     .disabled(!idle || !model.canEditPeer)
-                Text("小火箭和本机 VPN 通常不能在同一部 iPhone 上同时保持连接。切回小火箭可能失去手机控制。Skydive 不读取你的订阅或节点。")
+                Text("小火箭和本机 VPN 通常不能在同一部 iPhone 上同时保持连接。切回小火箭可能失去手机控制。Skydive 无法读取小火箭里的订阅和节点。")
             }
         }
         .navigationTitle("本机 VPN")
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(operation != nil)
         .alert(item: $pending) { request in
-            Alert(title: Text(request.action.title + "？"), message: Text(request.action.warning),
+            Alert(title: Text(request.action.title + "？"), message: Text(request.warning),
                   primaryButton: .destructive(Text("确认" + request.action.title)) { perform(request) },
                   secondaryButton: .cancel(Text("取消")))
         }

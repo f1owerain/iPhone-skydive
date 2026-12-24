@@ -1,6 +1,10 @@
 <!-- Modified by f1owerain for iPhone-skydive. See CHANGELOG.md. -->
 # Embed the connection in your app
 
+For the optional rule-based provider, see [the network guide](规则隧道.md).
+The example extension links Mihomo adapters and is distributed under GPL-3.0.
+The standalone SDK defaults to a local peer only.
+
 For this community fork, use `bash Scripts/build-macos.sh embedded` and sign the
 app and GlideTunnel with Packet Tunnel profiles. In a custom project link both
 `CellUseEmbeddedTunnel` and `CellUseTunnel`. The Personal variant uses only

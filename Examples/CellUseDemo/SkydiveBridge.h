@@ -1,7 +1,10 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 #import "SkydiveAudio.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+
+char *SkyProfiles(const void *bytes, int32_t count);
 
 // Served by the current paired screenshot loop.
 uint64_t skydive_launch_begin(uint32_t target);

@@ -112,6 +112,11 @@ def check_project():
             "SKYDIVE_EMBEDDED_VPN", "Templates/EmbeddedTunnel/Host.entitlements",
             "Templates/EmbeddedTunnel/Tunnel.entitlements", "$(PROBE_BUNDLE_ID).tunnel")),
             "Incomplete embedded target")
+    require(all(t in overlay for t in ("SKYDIVE_PROXY_EXTENSION", "libSkyProxy.a", "libSkyProfiles.a")),
+            "Embedded networking archive configuration missing")
+    require("InternetChoice = .rules" in panel and "book.launch(choice)" in panel
+            and "request.launch" in panel and "if launch.scope == .local" in
+            source("Sources/CellUseEmbeddedTunnel/CellUseTunnelController.swift"), "Missing manual rule selection")
     for name in ["Host", "Tunnel"]:
         entitlements = plistlib.loads((root / f"Templates/EmbeddedTunnel/{name}.entitlements").read_bytes())
         require(entitlements == {"com.apple.developer.networking.networkextension": ["packet-tunnel-provider"]},
@@ -175,6 +180,10 @@ def check_ipa(path, embedded):
                     tunnel["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.networkextension.packet-tunnel"
                     and tunnel["NSExtension"]["NSExtensionPrincipalClass"] == "GlideTunnel.PacketTunnelProvider",
                     "Incorrect embedded packet tunnel")
+            require(app + "PlugIns/GlideTunnel.appex/NetworkLicenses.txt" in names, "Missing network licenses")
+            engine = archive.read(app + "PlugIns/GlideTunnel.appex/" + tunnel["CFBundleExecutable"])
+            require(b"skydive.local/network/provider" in engine or b"SkyProxyStart" in engine,
+                    "Missing compiled TUN forwarding engine")
         for plist in [app + "Info.plist", *plugins]:
             metadata = plistlib.loads(archive.read(plist))
             binary = archive.read(plist.removesuffix("Info.plist") + metadata["CFBundleExecutable"])

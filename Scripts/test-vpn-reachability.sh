@@ -26,6 +26,8 @@ sed -n '/^enum ChatGPTReachability/,$p' Examples/CellUseDemo/SessionConnection.s
   sed '/^    static func check() async -> Result {/,/^    }$/c\
     static func check() async -> Result { await Network.shared.probe() }
 ' >> "$tmp/check.swift"
+grep -Fq 'await Network.shared.probe()' "$tmp/check.swift"
+if grep -Fq 'URLSession(configuration:' "$tmp/check.swift"; then echo 'Live network code in test' >&2; exit 1; fi
 cat >> "$tmp/check.swift" <<'SWIFT'
 @MainActor @Observable final class Model {
 SWIFT

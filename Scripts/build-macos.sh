@@ -54,6 +54,7 @@ if [[ "$variant" != embedded ]]; then
   fi
 fi
 if [[ "$variant" != personal ]]; then
+  bash Scripts/build-network.sh
   build_device_app project-vpn.yml
   python3 Scripts/check-shadowrocket.py .build/cell-use-demo-unsigned.ipa --embedded
   mv .build/cell-use-demo-unsigned.ipa .build/embedded-unsigned.ipa

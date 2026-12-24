@@ -8,6 +8,8 @@ targets:
     platform: iOS
     sources:
       - path: Templates/EmbeddedTunnel/PacketTunnelProvider.swift
+      - path: NetworkCore/NetworkLicenses.txt
+        buildPhase: resources
     configFiles:
       Debug: Config/Project.xcconfig
       Release: Config/Project.xcconfig
@@ -18,6 +20,9 @@ targets:
         product: CellUseEmbeddedTunnel
     settings:
       base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SKYDIVE_PROXY_EXTENSION"
+        SWIFT_OBJC_BRIDGING_HEADER: Templates/EmbeddedTunnel/ProxyBridge.h
+        OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/.build/network/libSkyProxy.a" -lresolv -framework CoreFoundation -framework Security -framework SystemConfiguration -framework Network'
         INFOPLIST_FILE: Templates/EmbeddedTunnel/Info.plist
         CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Tunnel.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID).tunnel
@@ -35,4 +40,5 @@ targets:
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SKYDIVE_EMBEDDED_VPN"
+        OTHER_LDFLAGS: '$(inherited) "$(SRCROOT)/.build/network/libSkyProfiles.a" -lresolv -framework CoreFoundation -framework Security'
         CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Host.entitlements

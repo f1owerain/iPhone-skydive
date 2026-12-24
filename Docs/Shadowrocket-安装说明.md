@@ -1,7 +1,7 @@
 <!-- Modified by f1owerain for iPhone-skydive. See CHANGELOG.md. -->
 # 在 Windows 上安装 iPhone 版 Skydive
 
-适用于 Skydive 中文社区版 0.30.0（122）。[下载本版](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-122) · [自行构建](releasing.md) · [Apple 签名权限表](https://developer.apple.com/help/account/reference/supported-capabilities-ios/)
+适用于 Skydive 中文社区版 0.30.0（123）。[下载本版](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-123) · [自行构建](releasing.md) · [Apple 签名权限表](https://developer.apple.com/help/account/reference/supported-capabilities-ios/)
 
 | 你的条件 | 使用哪一份 | 本机控制路径 |
 |---|---|---|
@@ -9,14 +9,14 @@
 | 同一开发团队能为主应用和扩展签发 Packet Tunnel 权限 | **EmbeddedVPN** | 可在中文版里手动开启本机 VPN。 |
 | 免费 Apple ID，希望直接体验内置 VPN | [上游 SkyPhone AI TestFlight](https://testflight.apple.com/join/wYbNqWHp) | 使用上游开发者签名的独立应用。受测试名额、区域、有效期和账号权限限制。 |
 
-**两个 IPA 都未签名，请二选一。** 免费账号签署 EmbeddedVPN 或移除其扩展不能获得内置 VPN 功能。通常同一部 iPhone 上这两条设备 VPN 会相互替换。开启本机 VPN 后，若当前网络必须经过小火箭才能访问 ChatGPT，语音可能中断。两版均不提供外网节点，也不会导入小火箭的订阅。
+**两个 IPA 都未签名，请二选一。** 免费账号签署 EmbeddedVPN 或移除其扩展不能获得内置 VPN 功能。通常同一部 iPhone 上这两条设备 VPN 会相互替换。开启本机 VPN 后，若当前网络必须经过小火箭才能访问 ChatGPT，语音可能中断。请自行提供节点。EmbeddedVPN 支持手动[导入订阅并使用规则 TUN](规则隧道.md)，也可以单独控制手机。
 
 公开版使用未签名 IPA。请在自己的电脑上操作，不需要向项目维护者提供账号或证书。升级旧版时如需保留数据，请沿用同一签名账号、包名和扩展选项，避免先卸载。免费签名的有效期取决于 Apple 的描述文件。
 
 ## 先配置 iPhone
 
 1. 使用 iOS 27 或更高版本的 iPhone。保持手机解锁，可使用蜂窝数据或 Wi-Fi。仅用流量时请确认系统允许 Skydive 和现有 VPN 使用蜂窝数据。
-2. 如果已在使用小火箭，请保持当前连接，确认当前节点可以访问 ChatGPT。122 版不要求打开“包含路由 10.7.0.1/32”。旧版开关已生效时可保留原配置。
+2. 如果已在使用小火箭，请保持当前连接，确认当前节点可以访问 ChatGPT。123 版不要求打开“包含路由 10.7.0.1/32”。旧版开关已生效时可保留原配置。
 3. 保留原有订阅、节点和代理规则。无需开启 HTTPS 解密，也不需要导入或信任 CA 证书。
 
 ## 下载和校验
@@ -24,7 +24,7 @@
 从 Releases 下载对应 IPA 和校验文件，或从 Actions 页面下载并解压 `Skydive-zh-Hans-unsigned`。确认 `BUILD-INFO.txt` 对应预期提交。下方示例验证排在校验文件第一行的 Personal 版。将 IPA 和 `SHA256SUMS` 放在同一目录，打开 PowerShell 执行以下命令。
 
 ```powershell
-$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath .\Skydive-zh-Hans-122-Personal-unsigned.ipa).Hash
+$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath .\Skydive-zh-Hans-123-Personal-unsigned.ipa).Hash
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS -TotalCount 1) -split '\s+')[0]
 $actual -eq $expected
 ```
@@ -56,7 +56,7 @@ $actual -eq $expected
 
 有匹配签名资格时，在 Mac 上设置自己的 `Config/Local.xcconfig`，使用 `bash Scripts/build-macos.sh embedded`。在 Xcode 打开生成的工程，主程序、GlideTunnel 和 SkydiveActivity 使用同一开发团队，标识分别为主包名、主包名加 `.tunnel` 和主包名加 `.activity`。主程序和隧道目标均需在 Signing & Capabilities 中启用 Network Extensions 下的 Packet Tunnel，并匹配描述文件。实时活动无需该权限。用自己的设备运行已签名版本。
 
-进入「设置 → 本机 VPN → 启动内置 VPN」，阅读警告后确认本次操作，允许系统添加配置。若已有有效回环，将优先复用。内置隧道仅回送 `10.7.1.1` 到 `10.7.0.1/32` 的 IPv4 TCP/UDP，不改 DNS，不转发外网。退出共享不会代替你切换 VPN。
+进入「设置 → 本机 VPN → 启动内置 VPN」，阅读警告后确认本次操作，允许系统添加配置。请选择[规则 TUN 或其他模式](规则隧道.md)。在「仅本机控制」模式，若已有有效回环，将优先复用。该模式仅回送 `10.7.1.1` 到 `10.7.0.1/32` 的 IPv4 TCP/UDP，不改 DNS，不转发外网。退出共享不会代替你切换 VPN。
 
 两版切回小火箭前都请先结束共享和手机控制。进入「设置 → 本机 VPN → 切回小火箭」并确认。也可以在 iOS 手动切换。需要单独停止中文版自有隧道时，选择「停止内置 VPN」。免费版不管理其他 App 的配置。切回后请核对小火箭连接和 HTTPS，原来的控制路径可能丢失。
 

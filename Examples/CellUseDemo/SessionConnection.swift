@@ -99,6 +99,7 @@ enum ChatGPTReachability {
     }
 
     // A response (including 401/403) demonstrates connectivity. Never send credentials.
+    @MainActor
     static func check() async -> Result {
         let config = URLSessionConfiguration.ephemeral
         config.allowsCellularAccess = true
@@ -108,6 +109,9 @@ enum ChatGPTReachability {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 3
         config.timeoutIntervalForResource = 4
+        #if SKYDIVE_EMBEDDED_VPN
+        ChatHTTP.configure(config)
+        #endif
         let session = URLSession(configuration:config)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url:URL(string:"https://chatgpt.com/")!)

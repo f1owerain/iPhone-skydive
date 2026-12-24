@@ -19,7 +19,7 @@ jobs:
   build:
     if: inputs.confirm_build && github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_ANALYTICS: "1"

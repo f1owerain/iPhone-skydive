@@ -5,10 +5,10 @@
 
 用中文告诉 Skydive 想做什么，它会根据共享的 iPhone 画面尝试轻点、滑动、输入文字或打开应用。这个社区版本基于 [anandx/skydive-ios](https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469)，提供简体中文界面、本机连接与外部 VPN 支持、可编辑提示词和本地诊断日志。
 
-**[122 版与更新说明](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-122)**　·　[从源码构建](Docs/releasing.md)　·　[Windows 签名安装](Docs/Shadowrocket-安装说明.md)　·　[诊断日志](Docs/诊断日志.md)
+**[123 版与更新说明](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-123)**　·　[从源码构建](Docs/releasing.md)　·　[Windows 签名安装](Docs/Shadowrocket-安装说明.md)　·　[诊断日志](Docs/诊断日志.md)
 
 > [!WARNING]
-> **免费 Apple ID 请选 Personal。** EmbeddedVPN 需要支持网络扩展的签名。内置 VPN 只用于手机控制，手动开启时可能断开小火箭。 可以在 Wi-Fi 或蜂窝数据下尝试连接。已有 Wi-Fi 初始握手中断和仅 5G 下无可用本机地址的失败反馈，两种情况都可能显示 `LINK-01`。目前无法保证与 Shadowrocket 2.2.94 或任意 VPN 共存。请保留已保存的配对，先查看[分阶段排查说明](Docs/诊断日志.md#link-01)。
+> **免费 Apple ID 请选 Personal。** EmbeddedVPN 需要支持网络扩展的签名。内置 VPN 默认关闭，可手动选择[规则分流 TUN 与本机控制](Docs/规则隧道.md)，开启后可能断开小火箭。 可以在 Wi-Fi 或蜂窝数据下尝试连接。已有 Wi-Fi 初始握手中断和仅 5G 下无可用本机地址的失败反馈，两种情况都可能显示 `LINK-01`。目前无法保证与 Shadowrocket 2.2.94 或任意 VPN 共存。请保留已保存的配对，先查看[分阶段排查说明](Docs/诊断日志.md#link-01)。
 
 > [!TIP]
 > **推荐使用默认提示词**，即「设置 → 内置提示词 → 手机操作说明」（第三档）。它会告诉模型这是 iPhone，并说明怎么回主屏幕、轻点、滑动和输入文字。第一次使用不用改设置。
@@ -21,7 +21,7 @@
 
 ## 第一次安装
 
-1. 从 [122 预发布](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-122) 选择对应 IPA，或[自行构建](#从源码构建)。免费账号可尝试复用[上游 TestFlight 版](https://testflight.apple.com/join/wYbNqWHp)的本机隧道。请先看[签名与切换说明](Docs/Shadowrocket-安装说明.md)。
+1. 从 [123 预发布](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-123) 选择对应 IPA，或[自行构建](#从源码构建)。免费账号可尝试复用[上游 TestFlight 版](https://testflight.apple.com/join/wYbNqWHp)的本机隧道。请先看[签名与切换说明](Docs/Shadowrocket-安装说明.md)。
 2. 在 Windows 上使用 [Sideloadly](https://sideloadly.io/) 和自己的 Apple 账号进行本地签名。安装后按 iPhone 的系统提示完成信任和开发者模式设置。个人免费签名通常每 7 天需要重新签名。
 3. 打开 Skydive 的「设置 → 网络诊断」，允许本地网络权限。分别检查 ChatGPT 的 HTTPS 响应、外部 VPN 回环和 Bonjour 发现结果。即使没有回环，也可以继续尝试本机直连。
 4. 在 Skydive 里完成登录，进入「设置 → 手机控制」按引导配对。先运行「测试手机控制」，确认能看到应用内的轻点测试通过。
@@ -29,7 +29,9 @@
 
 遇到安装、配对或准备设备的问题，请看[逐步安装说明](Docs/Shadowrocket-安装说明.md)。
 
-## 122 的连接改动
+## 123 的连接改动
+
+- EmbeddedVPN 支持导入 Clash 和小火箭常见订阅。识别到的 ChatGPT 域名优先走所选节点，订阅规则未命中时国内直连，其他走节点。详见[范围与限制](Docs/规则隧道.md)。独立的 GlideTunnel 扩展含 Mihomo 组件，按 GPL-3.0 分发。
 
 - 「设置 → 本机 VPN」提供手动切换入口，可分开测试本机控制和外网。设备 VPN 可能互相替换，切换前会请求确认。
 
@@ -79,7 +81,7 @@
 在 Apple 芯片 Mac 上安装 Xcode 27 和 iOS 27 SDK，准备 Git、Python 3、XcodeGen、ripgrep、Rustup 和 Cargo。克隆仓库后执行以下命令。
 
 ```sh
-git clone --branch v0.30.0-122 --depth 1 https://github.com/f1owerain/iPhone-skydive.git
+git clone --branch v0.30.0-123 --depth 1 https://github.com/f1owerain/iPhone-skydive.git
 cd iPhone-skydive
 python3 Scripts/codex-preflight.py
 bash Scripts/test-route-compatibility.sh

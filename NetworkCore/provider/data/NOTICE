@@ -1,0 +1,48 @@
+APNIC delegation statistics, snapshot 20261224, country CN.
+https://ftp.apnic.net/stats/apnic/delegated-apnic-20261224
+######################################################################
+#
+# 	CONDITIONS OF USE
+# ____________________________________________________________________
+#
+#
+# The files are freely available for download and use on the condition
+# that APNIC will not be held responsible for any loss or damage
+# arising from the use of the information contained in these reports.
+#
+# APNIC endeavours to the best of its ability to ensure the accuracy
+# of these reports; however, APNIC makes no guarantee in this regard.
+#
+# In particular, it should be noted that these reports seek to
+# indicate where resources were first allocated or assigned. It is not
+# intended that these reports be considered as an authoritative
+# statement of the location in which any specific resource may
+# currently be in use.
+#
+# For more information see:
+#
+#       http://www.apnic.net/db/rir-stats-format.html
+# or
+#	ftp://ftp.apnic.net/pub/apnic/stats/apnic/README.TXT
+#
+######################################################################
+Domain list from https://github.com/felixonmars/dnsmasq-china-list/tree/c931d4bc2e986e48a9dba125cbd14ebb8cd77473
+Source file accelerated-domains.china.conf. Only the lower-case domain suffixes are used.
+Copyright © 2013 Felix Yan <felixonmars@archlinux.org>
+This work is free. You can redistribute it and/or modify it under the
+terms of the Do What The Fuck You Want To Public License, Version 2,
+as published by Sam Hocevar. See below for more details.
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+                    Version 2, December 2004
+
+ Copyright (C) 2004 Sam Hocevar <sam@hocevar.net>
+
+ Everyone is permitted to copy and distribute verbatim or modified
+ copies of this license document, and changing it is allowed as long
+ as the name is changed.
+
+            DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
+   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
+
+  0. You just DO WHAT THE FUCK YOU WANT TO.
