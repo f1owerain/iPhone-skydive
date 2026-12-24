@@ -1,4 +1,5 @@
 #!/bin/bash
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -44,5 +45,11 @@ precondition(validator == nil)
 print("Local addresses, mapped IPv4, nonlocal endpoints, lock and disarm passed")
 }}
 SWIFT
-swiftc -parse-as-library "$work/main.swift" -o "$work/test"
+if [[ $(uname -s) == Linux ]]; then
+    sed -e 's/^import Darwin$/import Glibc/' -e 's/SOCK_DGRAM/Int32(SOCK_DGRAM.rawValue)/g' \
+        "$work/main.swift" > "$work/linux.swift"
+    swiftc -parse-as-library "$work/linux.swift" -o "$work/test"
+else
+    swiftc -parse-as-library "$work/main.swift" -o "$work/test"
+fi
 "$work/test"

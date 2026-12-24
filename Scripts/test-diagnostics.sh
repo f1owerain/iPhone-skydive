@@ -135,5 +135,5 @@ import Foundation
     }
 }
 SWIFT
-swiftc -swift-version 6 Examples/CellUseDemo/{GlideDiagnostics,AccountUsage}.swift "$tmp/check.swift" -o "$tmp/check"
+swiftc -swift-version 6 Tests/SupportLog/LinuxDirectories.swift Examples/CellUseDemo/{GlideDiagnostics,AccountUsage}.swift "$tmp/check.swift" -o "$tmp/check"
 "$tmp/check" "$tmp/report" "$@"

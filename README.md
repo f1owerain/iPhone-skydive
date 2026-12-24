@@ -5,7 +5,10 @@
 
 用中文告诉 Skydive 想做什么，它会根据共享的 iPhone 画面尝试轻点、滑动、输入文字或打开应用。这个社区版本基于 [anandx/skydive-ios](https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469)，提供简体中文界面、Shadowrocket 连接、可编辑提示词和本地诊断日志。
 
-**[下载最新版未签名 IPA](https://github.com/f1owerain/iPhone-skydive/releases/latest)**　·　[Windows 安装指南](Docs/Shadowrocket-安装说明.md)　·　[更新说明](CHANGELOG.md)　·　[常见问题与排查](Docs/诊断日志.md)
+**[下载已发布的未签名 IPA](https://github.com/f1owerain/iPhone-skydive/releases/latest)**　·　[Windows 安装指南](Docs/Shadowrocket-安装说明.md)　·　[更新说明](CHANGELOG.md)　·　[常见问题与排查](Docs/诊断日志.md)
+
+> [!NOTE]
+> **0.30.0（119）源码** 新增「设置 → 网络诊断」。使用 Shadowrocket 2.2.94 时，找不到旧路由开关也可直接进入「手机控制」。能否共存取决于当前 VPN 的回环能力和 iOS 对本机服务的访问限制。**iOS 27.3 真机共存、语音、截图、点击和输入尚未验证。**
 
 > [!TIP]
 > **推荐使用默认提示词**，即「设置 → 内置提示词 → 手机操作说明」（第三档）。它会告诉模型这是 iPhone，并说明怎么回主屏幕、轻点、滑动和输入文字。第一次使用不用改设置。
@@ -13,14 +16,14 @@
 ## 开始之前
 
 - 需要一台运行 **iOS 27 或更高版本**的 iPhone，开启 Wi-Fi 和开发者模式。准备一台 Windows 电脑和数据线即可按下方步骤签名。
-- 需要安装 **Shadowrocket（小火箭）**，支持本机回环路由。项目不提供代理服务、节点或订阅。
+- 使用 **Shadowrocket（小火箭）** 时保持当前连接即可。本机控制需要可用的 VPN 回环或能通过认证的本机直连。项目不提供代理服务、节点或订阅。
 - 需要有 Skydive 访问权限的 ChatGPT 账号和可用网络。第三方 iPhone 客户端的兼容性取决于服务端，安装成功不代表账号已获权限。参阅 [OpenAI 的 Skydive 使用和额度说明](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)。
 
 ## 第一次安装
 
-1. 打开 [Releases](https://github.com/f1owerain/iPhone-skydive/releases/latest)，在 **Assets** 下下载以 `.ipa` 结尾的文件和 `SHA256SUMS`。GitHub 自动列出的 Source code 是源码，不能直接装到手机上。
+1. 在 [Releases](https://github.com/f1owerain/iPhone-skydive/releases/latest) 核对版本号，再下载 **Assets** 下的未签名 IPA 和 `SHA256SUMS`。如果下载页仍显示 118，请按[该版说明](https://github.com/f1owerain/iPhone-skydive/blob/v0.30.0-118/Docs/Shadowrocket-安装说明.md)安装。要体验 119 的自动选路和网络诊断，请[从源码构建](#从源码构建)。
 2. 在 Windows 上使用 [Sideloadly](https://sideloadly.io/) 和自己的 Apple 账号进行本地签名。安装后按 iPhone 的系统提示完成信任和开发者模式设置。个人免费签名通常每 7 天需要重新签名。
-3. 在小火箭的「设置 → 其他（杂项）」中打开「包含路由 10.7.0.1/32」，重新连接。Skydive 优先复用已验证的连接，必要时请求打开小火箭。切换回来后等待连接验证。
+3. 打开 Skydive 的「设置 → 网络诊断」，允许本地网络权限。分别检查 ChatGPT 的 HTTPS 响应、外部 VPN 回环和 Bonjour 发现结果。即使没有回环，也可以继续尝试本机直连。
 4. 在 Skydive 里完成登录，进入「设置 → 手机控制」按引导配对。先运行「测试手机控制」，确认能看到应用内的轻点测试通过。
 5. 回到首页，点「开始共享」并批准系统提示。可以先试着说「打开计算器，帮我算 36 加 27」，观察屏幕结果。用完请结束会话。
 
@@ -31,7 +34,7 @@
 | 改动 | 使用时的变化 |
 | --- | --- |
 | 简体中文界面 | 登录、配对、权限说明、共享引导、快捷指令、通知、实时活动和常见错误提示已汉化。模型回复和语音语言由各自的服务或语音引擎决定。 |
-| 小火箭连接 | 改用外部本机连接，移除内置隧道扩展与相关签名权限。已有可用连接时直接复用。 |
+| 小火箭连接 | 并行检查 UDP 和 TCP 回环，优先复用通过验证的现有路径。无有效回环时，尝试 Bonjour 公布的本机地址和端口。自动流程不会启动或切换 VPN。 |
 | 四档提示词 | 可在应用里预览、修改、保存。会话使用 Windows 指令格式，移除了上游针对特定应用和回复方式的长篇附加规则。 |
 | 边缘点击 | 取消画面顶部 5.5% 和底部 5% 的固定限制，仍检查坐标、设备状态和画面时效。 |
 | 操作按钮 | 绑定「启动 Skydive」。已有会话时尽量留在当前应用，暂停时不会自动恢复。新会话仍需打开应用确认共享。 |
@@ -69,6 +72,7 @@
 git clone https://github.com/f1owerain/iPhone-skydive.git
 cd iPhone-skydive
 python3 Scripts/codex-preflight.py
+bash Scripts/test-route-compatibility.sh
 bash Scripts/build-macos.sh
 ```
 

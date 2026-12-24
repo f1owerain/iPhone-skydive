@@ -1,3 +1,4 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 #if canImport(Darwin)
 import Darwin
 import Foundation
@@ -111,14 +112,26 @@ enum ExistingLocalRoute {
     }
 
     static func verify() async -> Route? {
-        guard !Task.isCancelled, let route = current() else { return nil }
-        if await probeUDP(route) {
-            return !Task.isCancelled && current() == route ? route : nil
+        await inspect().route
+    }
+
+    static func inspect() async -> (route: Route?, result: LocalRouteProbe) {
+        guard !Task.isCancelled, let route = current() else { return (nil, .noPath) }
+        // Use independent ephemeral ports. Finish on the first verified nonce and
+        // cancel the slower probe. A TCP-only reflector no longer waits for UDP.
+        let result = await withTaskGroup(of: LocalRouteProbe.self) { group in
+            group.addTask { await probeUDP(route) ? .udp : .noEcho }
+            group.addTask {
+                await probeTCP(route, peer: inet_addr(TunnelConfiguration.standard.deviceAddress)) ? .tcp : .noEcho
+            }
+            for await answer in group where answer == .udp || answer == .tcp {
+                group.cancelAll()
+                return answer
+            }
+            return LocalRouteProbe.noEcho
         }
-        guard !Task.isCancelled, current() == route,
-              await probeTCP(route, peer:inet_addr(TunnelConfiguration.standard.deviceAddress)),
-              !Task.isCancelled, current() == route else { return nil }
-        return route
+        guard !Task.isCancelled, current() == route else { return (nil, .noPath) }
+        return (result == .noEcho ? nil : route, result)
     }
 
     // TCP-only reflectors need a local listener. Bind to the chosen interface

@@ -1,4 +1,5 @@
 // Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
+import PhoneProbeCore
 import DeviceHubMedia
 import SwiftUI
 import DeviceHubClient
@@ -26,7 +27,7 @@ enum PhoneSetupRecovery: String {
     var guidance: String {
         switch self {
         case .none: ""
-        case .vpn: "小火箭连接后请返回 Skydive。请在小火箭设置中开启“包含路由 10.7.0.1/32”，然后重试。"
+        case .vpn: "请保持小火箭连接，打开无线局域网并允许本地网络访问。可前往“设置 → 网络诊断”查看两个通道。"
         case .verification: "Skydive 找到了这台 iPhone，但无法验证连接。请保持手机解锁并打开无线局域网，使用已保存的配对重新连接。"
         case .pairAgain: "这台 iPhone 拒绝了已保存的配对。请在开发者模式中重新配对。"
         }
@@ -234,19 +235,19 @@ struct PhoneSetup: View {
                     if stage == .pairing, model.pairing, !model.pairedNow {
                         model.pairingFailed(.cancelled, cancellationSource: .setupClosed)
                     }
-                    if stage == .starting && recovery == .none && model.localConnection.status != .connected { recovery = .vpn }
+                    if stage == .starting && recovery == .none && !model.canDiscoverPhone { recovery = .vpn }
                     if stage == .reveal { endDiscovery() }
                     else if busy || stage == .choose { disconnect() }
                     dismiss()
                 }
             }
-            if !busy && (model.hasSession || !model.devices.isEmpty || model.localConnection.status == .connected) {
+            if !busy && (model.hasSession || !model.devices.isEmpty || model.discoveryActive || model.localConnection.status == .connected) {
                 ToolbarItem(placement:.primaryAction) {
                     Menu {
                         if model.hasSession || model.agentRun != nil {
                             Button("其他控制选项",systemImage:"slider.horizontal.3") { tools = true }
                         }
-                        if model.hasSession || model.localConnection.status == .connected {
+                        if model.hasSession || model.discoveryActive || model.localConnection.status == .connected {
                             Button("断开连接",systemImage:"power",role:.destructive) { disconnect() }
                         }
                         if !model.devices.isEmpty {
@@ -298,7 +299,7 @@ struct PhoneSetup: View {
             // A cached frame must not bypass an outstanding reconnect.
             if recovery == .pairAgain { return }
             if recovery == .none && model.phoneReady { setupFailure = nil; stage = .ready }
-            else if model.localConnection.status == .connected && model.initialized && !model.hasSession {
+            else if model.canDiscoverPhone && model.discoveryActive && model.initialized && !model.hasSession {
                 if model.devices.isEmpty { showUnpairedSetup() }
                 else if model.devices.count > 1 || (UserDefaults.standard.string(forKey:"glide.lastPhone").map { saved in
                     !model.devices.contains { $0.id.rawValue == saved }
@@ -352,7 +353,7 @@ struct PhoneSetup: View {
             developerModeInstructions
         case .welcome, .starting:
             VStack(spacing:18) {
-                item("shield","小火箭（Shadowrocket）","请在小火箭设置中开启“包含路由 10.7.0.1/32”。如果 Skydive 打开了小火箭，请在连接后返回这里。")
+                item("shield","小火箭（Shadowrocket）","保持当前连接即可。Skydive 先验证回环，未通过时尝试本机直连。新版找不到路由开关也可以继续。")
                 item("network","本地网络","轻点“允许”，以便 Skydive 找到这台 iPhone。")
             }.card()
         case .reveal where discoveryStatus == .denied:
@@ -404,7 +405,9 @@ struct PhoneSetup: View {
             }
         case .ready:
             VStack(spacing:16) {
-                if model.localConnection.usingExistingRoute {
+                if model.routeMode == .direct {
+                    item("iphone.radiowaves.left.and.right","本机直连已验证","通过本机配对服务连接，没有切换当前 VPN。")
+                } else if model.localConnection.usingExistingRoute {
                     item("shield.lefthalf.filled","本地路由验证通过","断开手机控制后，VPN 仍会保持连接。")
                 }
                 item("checkmark.circle.fill","屏幕已连接","Skydive 已能在本机查看这台 iPhone 的画面。")
@@ -678,10 +681,10 @@ struct PhoneSetup: View {
             begin()
         } else {
             completedModeStep = true
-            if (simulatedVPN || model.localConnection.status == .connected) && model.initialized && model.devices.isEmpty {
+            if (simulatedVPN || model.canDiscoverPhone) && model.initialized && model.devices.isEmpty {
                 pair()
             } else {
-                // Recheck the tunnel if Settings interrupted the connection.
+                // Recheck the local route if Settings interrupted discovery.
                 begin()
             }
         }
@@ -774,7 +777,7 @@ struct PhoneSetup: View {
                     guard await vpnChoice.confirm() else { throw CancellationError() }
                 }
                 #endif
-                if !simulatedVPN { try await model.connectLocalVPN(confirmSwitch: vpnChoice.confirm) }
+                if !simulatedVPN { try await model.selectControlRoute() }
             } catch is CancellationError {
                 if !Task.isCancelled {
                     if recovery == .none { recovery = .vpn }
@@ -786,7 +789,7 @@ struct PhoneSetup: View {
                     if recovery == .none { recovery = .vpn }
                     setupFailure = .vpnFailed
                     let message = (error as? LocalizedError)?.errorDescription
-                        ?? "请检查是否已安装小火箭并开启“包含路由 10.7.0.1/32”。重新连接后返回 Skydive。"
+                        ?? "连接检测未完成。请保留当前代理，稍后在前台重试。"
                     fail(wifi.path == .unavailable ? "请先连接无线局域网。" + message : message)
                 }
                 return
@@ -823,8 +826,8 @@ struct PhoneSetup: View {
     }
 
     private func retryWaitingPairing() {
-        // Reuse a live route. A disconnected route needs the normal consent check.
-        if simulatedVPN || model.localConnection.status == .connected {
+        // Repeat discovery if the previously verified path disappeared.
+        if simulatedVPN || model.canDiscoverPhone {
             pair()
         } else {
             begin(forcePair: true, refreshed: true)

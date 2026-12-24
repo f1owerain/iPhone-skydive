@@ -40,8 +40,8 @@ import Foundation
     var message = "", lastSelfTapBlocker: String?
     var disconnected = false, stopped = false
     func confirm() async -> Bool { !cancelled }
-    func restorePhone(confirmSwitch: () async -> Bool) async throws {
-        guard await confirmSwitch() else { throw CancellationError() }
+    func restorePhone() async throws {
+        guard !cancelled else { throw CancellationError() }
         if startsProfile { manualStartGeneration += 1 }
     }
     var challenge = "01234567"

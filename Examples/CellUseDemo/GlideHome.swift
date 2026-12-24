@@ -49,7 +49,6 @@ private struct PresentedReply: Identifiable {
 struct GlideHome: View {
     @State private var problemMarked = false
     @AppStorage("skydive.privateDiagnostics.v1.enabled") private var traceEnabled = true
-    @State private var vpnChoice = VPNChoice()
     @State private var model = ProbeModel()
     @State private var account = GlideAccount()
     @State private var live = GlideLive()
@@ -376,11 +375,7 @@ struct GlideHome: View {
                 let meter = Task { await account.usage() }
                 do {
                     if try await !model.resumeCellularLink() {
-                        try await model.restorePhone {
-                            let accepted = await vpnChoice.confirm()
-                            if !accepted && !Task.isCancelled { recovery = .vpn }
-                            return accepted
-                        }
+                        try await model.restorePhone()
                     }
                 }
                 catch {
@@ -409,6 +404,7 @@ struct GlideHome: View {
                        CellularStartup.eligible(await model.verification(for:id)?.1),
                        await CellularStartup.Path.sample() == .cellular,
                        !Task.isCancelled, phase == .active, !model.backgrounded,
+                       !model.localConnection.usingExistingRoute,
                        model.localConnection.status == .connected, !live.active {
                         cellularMessage = ""
                         cellularStep = .pause
@@ -487,7 +483,7 @@ struct GlideHome: View {
         GeometryReader { geo in
             let compact = geo.size.height < 690 || textSize >= .xxLarge
             let replySpacing = compact ? 20.0 : min(56,geo.size.height * 0.07)
-            let prioritizeVPNCheck = showVPNWarning && account.signedIn && model.possibleVPNConflict
+            let prioritizeVPNCheck = showVPNWarning && account.signedIn
             let primaryTitle = prioritizeVPNCheck ? (model.checkingVPN ? "正在检查…" : "重新检查") : actionTitle
             let content = VStack(spacing:0) {
                 HStack(spacing:7) {
@@ -755,8 +751,8 @@ struct GlideHome: View {
         .multilineTextAlignment(.center).foregroundStyle(ink).tint(blue)
         .background(LinearGradient(colors:[Color(red:0.88,green:0.94,blue:1),Color(red:0.98,green:0.99,blue:1)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
         .preferredColorScheme(.light)
-        .accessibilityHidden(vpnChoice.presented || cellularStep != nil)
-        .allowsHitTesting(!vpnChoice.presented && cellularStep == nil)
+        .accessibilityHidden(cellularStep != nil)
+        .allowsHitTesting(cellularStep == nil)
         .overlay {
             if let cellularStep {
                 CellularStartupView(step:cellularStep, working:reconnect != nil, message:cellularMessage,
@@ -769,23 +765,15 @@ struct GlideHome: View {
                         guard !Task.isCancelled, self.cellularStep == .resume else { return }
                         cancelCellularStartup()
                     }
-            } else if vpnChoice.presented {
-                NavigationStack {
-                    VPNConflictScreen(offerDownload: false) { allow in
-                        vpnChoice.resolve(allow && phase == .active)
-                    }
-                }
             }
         }
         .onChange(of: phase) { _, next in
             if next != .active { model.endCellularRestart() }
             if next == .background {
-                vpnChoice.resolve(false)
                 if cellularStep != nil { cancelCellularStartup() }
             }
         }
         .onDisappear {
-            vpnChoice.resolve(false)
             if cellularStep != nil { cancelCellularStartup() }
         }
         .sensoryFeedback(.impact(weight:.light,intensity:0.75),trigger:live.connected) { was, now in !was && now }
@@ -1040,6 +1028,9 @@ private struct SkydiveSettings: View {
                         }
                     }
                     .disabled(live.active)
+                    NavigationLink { NetworkDiagnosticsView(model: model) } label: {
+                        settingLabel("网络诊断", icon:"network", color:.blue)
+                    }
                     NavigationLink { SupportLogView(live:live) } label: {
                         settingLabel("诊断日志", icon:"waveform.path.ecg.rectangle.fill", color:.indigo)
                     }
@@ -1066,7 +1057,7 @@ private struct SkydiveSettings: View {
                 } header: {
                     Text("设备检查")
                 } footer: {
-                    Text("通过本地 VPN 测试屏幕采集，并在 Skydive 内轻点一次。不会启动 ChatGPT 会话。")
+                    Text("通过当前本机通道测试屏幕采集，并在 Skydive 内轻点一次。不会启动 ChatGPT 会话。")
                 }
                 Section("剪贴板") {
                     Text("为粘贴长文本或表情符号，Skydive 会在这台 iPhone 上暂存剪贴板内容。除非你复制了新内容，否则会尝试恢复原内容。")
@@ -1353,7 +1344,6 @@ private struct RunEventRow: View {
 }
 
 private struct PhoneTapCheck: View {
-    @State private var vpnChoice = VPNChoice()
     @AppStorage(PhoneSetupRecovery.key) private var recovery = PhoneSetupRecovery.none
     @AppStorage("glide.lastPhone") private var lastPhone: String?
     let model: ProbeModel
@@ -1414,7 +1404,7 @@ private struct PhoneTapCheck: View {
             }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 12) {
-                    Text("屏幕画面仅保留在这台 iPhone 上。测试使用本地 VPN，不会启动 ChatGPT。")
+                    Text("屏幕画面仅保留在这台 iPhone 上。测试使用当前本机通道，不会启动 ChatGPT。")
                         .foregroundStyle(.secondary).font(.footnote)
                     Button {
                         passed = false
@@ -1438,7 +1428,6 @@ private struct PhoneTapCheck: View {
             .navigationTitle("测试手机控制")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { dismiss() }.disabled(running) }
-            .inlineVPNChoice(vpnChoice)
         }
         .interactiveDismissDisabled(running)
         .onChange(of: phase) { _, next in
@@ -1464,7 +1453,7 @@ private struct PhoneTapCheck: View {
         let previousStart = model.localConnection.manualStartGeneration
         status = "正在连接这台 iPhone…"
         do {
-            try await model.restorePhone(confirmSwitch:vpnChoice.confirm)
+            try await model.restorePhone()
             try Task.checkCancellation()
             // Only retry a missing marker, which fails before input submission.
             // A newly delivered frame can still contain the previous sheet.
@@ -1512,7 +1501,7 @@ private struct PhoneTapCheck: View {
                 status = model.lastSelfTapBlocker == nil ? "无法确认轻点操作。请重试。" : model.message
             }
         } catch is CancellationError {
-            status = "检查已中断。请在小火箭连接后返回并重新测试。"
+            status = "检查已中断。请在前台重新测试，无需切换 VPN。"
         } catch TapCheckError.noFrame {
             status = "未收到新的屏幕画面。请保持 Skydive 打开并重试。"
         } catch {

@@ -7,6 +7,8 @@
 
 以下脚本供开发者在合适的环境中运行。
 
+- `bash Scripts/test-route-compatibility.sh` 检查直连、路由复用、授权、网络变化与重连。macOS 同时运行 Darwin 本机回环测试。
+
 - python3 Scripts/test-support.py 检查离线诊断分析。
 - python3 Scripts/test-bootstrap.py 检查原生依赖补丁。
 - bash Scripts/test-session-options.sh 检查四档提示词、偏好保存和快捷指令状态。
@@ -18,7 +20,7 @@
 
 1. 在自己的公开 Fork 中打开 Actions，根据提示启用工作流。
 2. 选择 Build Skydive in Simplified Chinese，点 Run workflow，选择 main 分支并勾选确认。工作流只使用标准 xcode-27 运行器，不会自动发布。
-3. 完成后从 Artifacts 下载 Skydive-zh-Hans-unsigned，解压检查 IPA 和 SHA256SUMS。短期构建产物会过期，已发布的版本请在 Releases 中获取。
+3. 完成后从 Artifacts 下载 Skydive-zh-Hans-unsigned，解压检查未签名 IPA、SHA256SUMS 和 BUILD-INFO.txt。对照提交、Xcode 版本、SDK 及 Swift 版本确认来源。短期构建产物会过期，已发布的版本请在 Releases 中获取。
 
 ## 发布检查
 

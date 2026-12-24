@@ -85,10 +85,10 @@ struct VPNConflictScreen: View {
                             .frame(minHeight: 44)
                         Text("使用当前 VPN")
                             .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        Text("Skydive 无法通过当前 VPN 连接这台设备。如果工作或使用 ChatGPT 需要此 VPN，请轻点“取消”以保持连接。")
+                        Text("轻点“取消”可保持当前连接。请先到“手机控制”尝试自动检测。")
                         Text("已在使用小火箭？").font(.headline)
-                        Text("在小火箭的“设置”中向下滚动到“其他”或“杂项”。若有“包含路由 10.7.0.1/32”，请开启该选项，重新连接小火箭，再返回 Skydive 重试。")
-                        Text("找不到开关？请轻点“取消”以保留当前 VPN，然后前往 App Store 检查小火箭更新。")
+                        Text("旧版的“包含路由 10.7.0.1/32”可提供回环。如果当前回环可用，Skydive 会自动复用。")
+                        Text("2.2.94 可能没有开关。请保留代理连接，不必手填 TUN 路由。能否直连取决于本机服务和原生认证。")
                             .accessibilityIdentifier("vpnMissingRouteHelp")
                         Link("在 App Store 中查看 Shadowrocket", destination: URL(string: "https://apps.apple.com/app/id932747118")!)
                             .frame(minHeight: 44)
@@ -106,7 +106,7 @@ struct VPNConflictScreen: View {
                     VStack(spacing: 10) {
                         Text("使用小火箭连接").font(.title.bold()).tracking(-0.6)
                             .accessibilityAddTraits(.isHeader)
-                        Text("请在小火箭中开启“包含路由 10.7.0.1/32”，连接后返回这里。")
+                        Text("仅在小火箭尚未连接时使用此操作。已连接时请取消，直接进行手机控制测试。")
                             .foregroundStyle(.secondary)
                     }.multilineTextAlignment(.center)
                     if downloading {
@@ -116,7 +116,7 @@ struct VPNConflictScreen: View {
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: "info.circle").foregroundStyle(.blue).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("可能有其他 VPN 正在运行").font(.headline)
+                                Text("是否手动打开小火箭？").font(.headline)
                                 Text("打开小火箭可能会断开其他 VPN。轻点“取消”可保留当前连接。")
                             }
                         }

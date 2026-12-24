@@ -13,7 +13,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # Compile the production coordinator against a deterministic phone and tunnel.
 grep -A1 'case .developerImageUnavailable, .developerImageIncompatible:' Examples/CellUseDemo/GlideHome.swift | grep -qF '设置 → 手机控制 → 重新连接 → 准备 iPhone'
-sed -e '/func waitForPhone/,$s/Task.sleep(for: min(.*$/ContinuousClock.poll()/' -e '/^import DeviceHub/d' -e '/^import NetworkExtension/d' -e 's/UserDefaults.standard/MockDefaults.shared/g' Examples/CellUseDemo/GlideReconnect.swift > "$tmp/reconnect.swift"
+sed -e '/^import PhoneProbeCore/d' -e '/func waitForPhone/,$s/Task.sleep(for: min(.*$/ContinuousClock.poll()/' -e '/^import DeviceHub/d' -e '/^import NetworkExtension/d' -e 's/UserDefaults.standard/MockDefaults.shared/g' Examples/CellUseDemo/GlideReconnect.swift > "$tmp/reconnect.swift"
 cat > "$tmp/test.swift" <<'SWIFT'
 import Foundation
 // Replace only time and polling in waitForPhone. Keep its production budgets.
@@ -92,9 +92,9 @@ struct Frame {
     }
     func recoverInterruptedStart() async throws -> Bool {
         recoveries += 1
-        guard let recover else { return false }
+        guard let recover else { throw DiscoveryIssue.vpnDisconnected }
         recover()
-        return true
+        return status == .connected
     }
     func connect(displayName:String) async throws { calls += 1 }
 }
@@ -107,7 +107,11 @@ struct Frame {
     var inputReady = true, layoutReady = true
     var phoneReady:Bool { hasSession && latestFrame != nil && inputReady && layoutReady }
     let localConnection = Tunnel()
-    func connectLocalVPN(confirmSwitch: @MainActor () async -> Bool) async throws { try await localConnection.connect(displayName:"Skydive") }
+    enum Route { case direct, skyPhone }
+    var routeMode = Route.skyPhone
+    var waitingForPhone = false
+    var canDiscoverPhone: Bool { routeMode == .direct || localConnection.status == .connected }
+    func selectControlRoute() async throws { try await localConnection.connect(displayName:"Skydive") }
     var devices = [DeviceSummary(id:.init(rawValue:"one"))]
     var opened:String?
     enum Failure { case peerAuthenticationFailed, pairingRejected, secureConnectionFailed }
@@ -120,8 +124,10 @@ struct Frame {
     var immediateResult: String?
     var verificationResult: (Int, String)?
     func verification(for id: String) async -> (Int, String)? { verificationResult }
-    func restartPhoneDiscovery() async throws {
+    func restartPhoneDiscovery(mode: Route? = nil) async throws {
+        if let mode { routeMode = mode }
         restarts += 1
+        verificationResult = nil // RouteDiagnostics.replaceDiscovery discards the previous browser's result.
         startDiscovery()
         if publishSnapshot { discoverySnapshots += 1 }
         if let immediateResult { verificationResult = (10, immediateResult) }
@@ -152,6 +158,24 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
         precondition(!offersPhonePreparation(.developerModeDisabled))
         precondition(!offersPhonePreparation(.peerAuthenticationFailed))
         precondition(!offersPhonePreparation(nil))
+        let direct = ProbeModel()
+        direct.discoveryActive = true
+        direct.routeMode = .direct
+        direct.localConnection.status = .disconnected
+        direct.devices[0].reachability = .unavailable
+        let directStart = ContinuousClock.now
+        ContinuousClock.tick = {
+            if directStart.duration(to: ContinuousClock.now) == .seconds(1) {
+                direct.verificationResult = (1, "started")
+            } else {
+                direct.verificationResult = (2, "succeeded")
+                direct.devices[0].reachability = .reachable
+            }
+        }
+        try await direct.waitForPhone(direct.devices[0])
+        precondition(direct.readyToStream && direct.connects == 1 && direct.localConnection.calls == 0)
+        precondition(direct.localConnection.status == .disconnected && !direct.waitingForPhone)
+        ContinuousClock.tick = nil
         let stalled = ProbeModel()
         stalled.discoveryActive = true
         stalled.devices[0].reachability = .unavailable
@@ -440,7 +464,9 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
               catch DiscoveryIssue.verificationFailed { precondition(["failed","repeat"].contains(mode) && phone.connects == 0) }
               catch DiscoveryIssue.noResponse { precondition(mode == "stale" && phone.connects == 0) }
             ContinuousClock.tick = nil
-            precondition(phone.restarts == (["rejected","failed","started"].contains(mode) ? 0 : mode == "repeat" ? 2 : 1))
+            let terminal = ["rejected","failed","started"].contains(mode)
+            precondition(phone.routeMode == (terminal ? .skyPhone : .direct))
+            precondition(phone.restarts == (terminal ? 0 : mode == "repeat" ? 2 : 1))
             precondition(start.duration(to: ContinuousClock.now) <= .seconds(10))
         }
         // Renewal is unavailable on shared or ambiguous paths. One delayed
@@ -546,13 +572,14 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
         do { try await checking.waitForPhone(target); fatalError("opened before verification finished") }
         catch DiscoveryIssue.verificationRejected { precondition(checking.connects == 0) }
         ContinuousClock.tick = nil
-        for mode in ["ok","stale","stillDown","cancel","rejectDuringRecovery","rejectOnRecoveryRestart","failDuringRecovery","unreachableOnRecoveryRestart"] {
+        for mode in ["ok","stale","stillDown","directAfterLoss","cancel","rejectDuringRecovery","rejectOnRecoveryRestart","failDuringRecovery","unreachableOnRecoveryRestart"] {
             let phone = ProbeModel()
             phone.discoveryActive = true
             phone.devices[0].reachability = .unavailable
             phone.localConnection.status = .disconnected
             phone.localConnection.recover = { [unowned phone] in
-                if mode != "stillDown" { phone.localConnection.status = .connected }
+                if !["stillDown","directAfterLoss"].contains(mode) { phone.localConnection.status = .connected }
+                if mode == "directAfterLoss" { phone.immediateResult = "succeeded" }
                 if mode != "stillDown" { phone.devices[0].reachability = .reachable }
                 if mode == "cancel" { phone.backgrounded = true }
                 if mode == "stale" { phone.publishSnapshot = false }
@@ -563,14 +590,16 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
             }
             do {
                 try await phone.waitForPhone(phone.devices[0])
-                precondition(mode == "ok" && phone.connects == 1)
+                precondition(["ok","directAfterLoss"].contains(mode) && phone.connects == 1)
+                precondition(phone.routeMode == (mode == "ok" ? .skyPhone : .direct))
             } catch {
-                precondition(mode != "ok" && phone.connects == 0, mode)
+                precondition(!["ok","directAfterLoss"].contains(mode) && phone.connects == 0, mode)
                 if mode == "rejectOnRecoveryRestart" { precondition(error as? DiscoveryIssue == .verificationRejected) }
                 if ["unreachableOnRecoveryRestart","failDuringRecovery"].contains(mode) {
                     precondition(error as? DiscoveryIssue == .verificationFailed)
                 }
             }
+            if mode == "stillDown" { precondition(phone.routeMode == .direct && phone.connects == 0) }
             if mode == "rejectDuringRecovery" { precondition(phone.restarts == 1) } // only the initial browser refresh
             precondition(phone.localConnection.recoveries == 1)
         }

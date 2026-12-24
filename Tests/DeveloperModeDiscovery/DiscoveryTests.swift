@@ -43,7 +43,8 @@ final class DiscoveryTests: XCTestCase {
         let connect = app.buttons["打开小火箭"]
         XCTAssertTrue(connect.waitForExistence(timeout: 6))
         XCTAssertTrue(app.navigationBars["手机设置"].buttons["vpnChoiceCancel"].exists)
-        XCTAssertTrue(app.staticTexts["可能有其他 VPN 正在运行"].exists)
+        XCTAssertTrue(app.staticTexts["是否手动打开小火箭？"].exists)
+        XCTAssertFalse(app.staticTexts["可能有其他 VPN 正在运行"].exists)
         XCTAssertFalse(app.staticTexts["正在设置 Skydive"].exists)
         XCTAssertFalse(app.buttons["保留我的 VPN"].exists)
         XCTAssertFalse(app.switches["先下载设置文件"].exists)

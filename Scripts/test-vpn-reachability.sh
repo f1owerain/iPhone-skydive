@@ -8,6 +8,9 @@ trap 'rm -rf "$tmp"' EXIT
 # controller only in this throwaway fixture, never in the app target.
 cat > "$tmp/check.swift" <<'SWIFT'
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Observation
 actor Network {
     static let shared = Network()
@@ -24,24 +27,9 @@ sed -n '/^enum ChatGPTReachability/,$p' Examples/CellUseDemo/SessionConnection.s
     static func check() async -> Result { await Network.shared.probe() }
 ' >> "$tmp/check.swift"
 cat >> "$tmp/check.swift" <<'SWIFT'
-@MainActor final class Controller {
-    enum Status { case connected, disconnected }
-    var status = Status.disconnected
-    var manualStartGeneration: UInt64 = 0
-    var usingExistingRoute = false
-    var instant = false
-    func connect(confirmSwitch: @MainActor () async -> Bool) async throws {
-        if !instant { try await Task.sleep(for:.milliseconds(50)) }
-        guard await confirmSwitch() else { throw CancellationError() }
-        if status != .connected && !usingExistingRoute { manualStartGeneration += 1 }
-        status = .connected
-    }
-}
 @MainActor @Observable final class Model {
-    let localConnection = Controller()
 SWIFT
-sed -n '/^    private(set) var possibleVPNConflict/,/^    func clearVPNWarning()/p' Examples/CellUseDemo/ProbeModel.swift >> "$tmp/check.swift"
-sed -n '/^    func clearVPNWarning()/,/^    }$/p' Examples/CellUseDemo/ProbeModel.swift | tail -n +2 >> "$tmp/check.swift"
+sed -n '/^    private(set) var checkingVPN/,/^    \/\/ Direct means/{ /Direct means/!p; }' Examples/CellUseDemo/ProbeModel.swift >> "$tmp/check.swift"
 cat >> "$tmp/check.swift" <<'SWIFT'
     func settle() async { await connectivityCheck?.value }
 }
@@ -49,52 +37,34 @@ cat >> "$tmp/check.swift" <<'SWIFT'
     @MainActor static func main() async throws {
         let net = Network.shared
         let model = Model()
-        await net.load([.reachable, .unreachable, .unreachable])
-        try await model.connectLocalVPN { true }
-        await model.settle()
-        precondition(model.possibleVPNConflict && model.chatGPTUnreachable)
-        await net.load([.reachable])
+        // No VPN or phone session is required for this independent HTTPS check.
+        await net.load([.unreachable,.unreachable])
         model.checkVPNReachability()
         await model.settle()
-        precondition(!model.chatGPTUnreachable && !model.possibleVPNConflict)
-
-        let immediate = Model()
-        immediate.localConnection.instant = true
-        await net.load([.unreachable, .unreachable])
-        try await immediate.connectLocalVPN { true }
-        await immediate.settle()
-        precondition(immediate.chatGPTUnreachable && !immediate.possibleVPNConflict)
-        await net.load([.unreachable, .reachable])
-        immediate.checkVPNReachability()
-        await immediate.settle()
-        precondition(!immediate.chatGPTUnreachable)
+        precondition(model.chatGPTUnreachable && !model.checkingVPN)
+        await net.load([.unreachable,.reachable])
+        model.checkVPNReachability()
+        await model.settle()
+        precondition(!model.chatGPTUnreachable && model.chatGPTReachability == .reachable)
         await net.load([.unknown])
-        immediate.checkVPNReachability()
-        await immediate.settle()
-        precondition(!immediate.chatGPTUnreachable)
-
-        try await immediate.connectLocalVPN { true }
-        await immediate.settle()
-        let reused = Model()
-        reused.localConnection.usingExistingRoute = true
-        await net.load([.reachable])
-        try await reused.connectLocalVPN { true }
-        await reused.settle()
-        precondition(!reused.chatGPTUnreachable && !reused.checkingVPN)
-        await net.load([.unreachable,.unreachable])
-        immediate.checkVPNReachability()
-        try await Task.sleep(for:.milliseconds(50))
-        immediate.clearVPNWarning()
-        await immediate.settle()
-        precondition(!immediate.chatGPTUnreachable && !immediate.checkingVPN)
-        await net.load([.unreachable,.unreachable])
-        immediate.checkVPNReachability()
-        immediate.localConnection.manualStartGeneration += 1
-        await immediate.settle()
-        precondition(!immediate.chatGPTUnreachable && !immediate.checkingVPN)
-        print("VPN reachability, retry, recovery, cancellation, reuse and stale route checks passed")
+        model.checkVPNReachability()
+        await model.settle()
+        precondition(!model.chatGPTUnreachable && model.chatGPTReachability == .unknown)
+        await net.load([.unreachable])
+        model.checkVPNReachability()
+        try await Task.sleep(for:.milliseconds(30))
+        model.clearVPNWarning()
+        await model.settle()
+        precondition(!model.chatGPTUnreachable && !model.checkingVPN)
+        await net.load([.unreachable, .reachable])
+        model.checkVPNReachability()
+        try await Task.sleep(for:.milliseconds(30))
+        model.checkVPNReachability()
+        await model.settle()
+        precondition(model.chatGPTReachability == .reachable && !model.checkingVPN)
+        print("Independent HTTPS probe, transient recovery, cancellation and stale-result checks passed")
     }
 }
 SWIFT
-swiftc -swift-version 6 -parse-as-library Examples/CellUseDemo/SupportTrace.swift "$tmp/check.swift" -o "$tmp/check"
+swiftc -swift-version 6 -parse-as-library "$tmp/check.swift" -o "$tmp/check"
 "$tmp/check"

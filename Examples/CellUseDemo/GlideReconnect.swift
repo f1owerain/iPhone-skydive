@@ -1,4 +1,5 @@
 // Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
+import PhoneProbeCore
 import Foundation
 import DeviceHubFFI
 import DeviceHubCore
@@ -17,7 +18,7 @@ enum DiscoveryIssue: String, Error {
         case .vpnDisconnected: "本地连接中断。请重试以重新连接 Skydive。"
         case .localNetworkDenied: "请在设置中为 Skydive 开启“本地网络”，再返回重试。"
         case .verificationRejected: "iPhone 拒绝了已保存的配对。请在开发者模式中重新配对。"
-        case .verificationFailed: "Skydive 找到了 iPhone，但无法验证连接。请保持手机解锁并打开无线局域网，然后重试。"
+        case .verificationFailed: "未能验证本机控制服务。请保持小火箭连接，解锁手机并查看“设置 → 网络诊断”。"
         case .browserStopped: "设备发现已停止。请保持 Skydive 打开并重试，以重新查找设备。"
         case .noResponse: "配对的 iPhone 没有响应。请检查无线局域网和开发者模式后重试。如果已在开发者模式中移除 Skydive，请重新配对。"
         }
@@ -35,7 +36,7 @@ enum PhoneCheck: String {
     var recovery: String {
         switch self {
         case .discovery, .connection:
-            "请保持无线局域网开启，检查“设置”中的本地网络权限，并确认小火箭已连接且已开启“包含路由 10.7.0.1/32”。"
+            "请保持小火箭连接，开启无线局域网和本地网络权限，在“设置 → 网络诊断”检查本机路由。"
         case .firstFrame, .freshFrame:
             "请解锁 iPhone 并保持 Skydive 打开。如果屏幕仍未更新，请重启 iPhone。"
         case .touch, .controls:
@@ -103,7 +104,7 @@ enum PreparationStep: UInt8 {
     }
 
     // Called only following an explicit Start. Never start pairing here.
-    func restorePhone(confirmSwitch: @MainActor () async -> Bool = { false }) async throws {
+    func restorePhone() async throws {
         try Task.checkCancellation()
         if readyToStream { return }
         guard agentRun?.active != true, !pairing else { throw GlideReconnectError.busy }
@@ -116,7 +117,7 @@ enum PreparationStep: UInt8 {
         // Stop already closed the transport. Keep the idle paired client.
         if hasSession || connecting || discoveryActive { await stop() }
         try Task.checkCancellation()
-        do { try await connectLocalVPN(confirmSwitch:confirmSwitch) }
+        do { try await selectControlRoute() }
         catch is CancellationError { throw CancellationError() }
         catch { try Task.checkCancellation(); throw GlideReconnectError.tunnel }
         try Task.checkCancellation()
@@ -151,6 +152,9 @@ enum PreparationStep: UInt8 {
                       check: (PhoneCheck) -> Void = { _ in },
                       progress: (PreparationStep) -> Void = { _ in }) async throws {
         try Task.checkCancellation()
+        guard !waitingForPhone else { throw GlideReconnectError.busy }
+        waitingForPhone = true
+        defer { waitingForPhone = false }
         do {
             try await checkPhone(selected, preparingImage:preparingImage,
                                  check:check, progress:progress, afterSnapshot:nil)
@@ -170,9 +174,11 @@ enum PreparationStep: UInt8 {
                 if latest.1 == "rejected" { throw DiscoveryIssue.verificationRejected }
                 if latest.1 == "failed" { throw DiscoveryIssue.verificationFailed }
             }
-            guard connected == true, !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            guard let connected, !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
             let snapshot = discoverySnapshots
-            try await restartPhoneDiscovery()
+            // A lost reflector may leave a valid, authenticated local service.
+            // A new browser and a new snapshot are mandatory on either path.
+            try await restartPhoneDiscovery(mode: connected ? .skyPhone : .direct)
             try Task.checkCancellation()
             guard !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
             try await checkPhone(selected, preparingImage:false,
@@ -235,8 +241,8 @@ enum PreparationStep: UInt8 {
         var renewals = 0
         var browserRetryAt: ContinuousClock.Instant?
         var browserRetryUsed = false
-        // First try a new browser. If verification stalls again or a known
-        // peer loses its secure connection, refresh only Skydive's own VPN.
+        // Recheck a stalled path only within the retry budget. The external
+        // controller can probe again but never starts or cycles a VPN.
         func renewIfSafe() async throws -> Bool {
             guard afterSnapshot == nil, !preparingImage, renewals < 2,
                   !probe.denied, !localConnection.usingExistingRoute else { return false }
@@ -288,7 +294,9 @@ enum PreparationStep: UInt8 {
                         verifiedAttempt = false
                         browserRetryAt = nil
                         verifiedAfterRestart = true
-                    } else if status == "failed" {
+                    } else if status == "unavailable" && routeMode == .skyPhone {
+                        throw DiscoveryIssue.vpnDisconnected
+                    } else if status == "failed" || status == "unavailable" {
                         // A native protocol or identity check failed closed.
                         throw DiscoveryIssue.verificationFailed
                     } else if ["transport", "timeout", "unreachable"].contains(status) {
@@ -297,7 +305,7 @@ enum PreparationStep: UInt8 {
                         guard !preparingImage, retrySnapshot == nil,
                               canStart, !backgrounded else { throw DiscoveryIssue.verificationFailed }
                         if probe.denied { throw DiscoveryIssue.localNetworkDenied }
-                        if localConnection.status != .connected { throw DiscoveryIssue.vpnDisconnected }
+                        if !canDiscoverPhone { throw DiscoveryIssue.vpnDisconnected }
                         if verifySnapshot != nil {
                             // A shared route or an additional tunnel can make renewal unsafe.
                             // Give the peer one settling interval, still consuming native
@@ -320,14 +328,16 @@ enum PreparationStep: UInt8 {
                             // A late failure gets a short fresh verification window.
                             // The overall ten-second deadline still covers connection.
                             deadline = min(ordinaryDeadline, max(deadline, ContinuousClock.now.advanced(by: .seconds(3))))
-                            try await restartPhoneDiscovery()
+                            // Only an explicitly retryable native transport error can
+                            // switch the candidate. Authenticate it in a fresh browser.
+                            try await restartPhoneDiscovery(mode: routeMode == .skyPhone ? .direct : nil)
                             continue
                         }
                     }
                 }
                 if probe.denied { throw DiscoveryIssue.localNetworkDenied }
                 if retrySnapshot != nil || verifySnapshot != nil {
-                    if localConnection.status != .connected { throw DiscoveryIssue.vpnDisconnected }
+                    if !canDiscoverPhone { throw DiscoveryIssue.vpnDisconnected }
                     guard !backgrounded else { throw GlideReconnectError.unavailable }
                 }
             }
@@ -371,7 +381,7 @@ enum PreparationStep: UInt8 {
                 guard !preparingImage, let failedStage = lastCheck,
                       failedStage == .connection || failedStage == .firstFrame,
                       lastFailure == .secureConnectionFailed,
-                      !backgrounded, localConnection.status == .connected else {
+                      !backgrounded, canDiscoverPhone else {
                     throw GlideReconnectError.unavailable
                 }
                 if !closing {
@@ -407,7 +417,7 @@ enum PreparationStep: UInt8 {
         try Task.checkCancellation()
         if !requested {
             if probe.denied { throw DiscoveryIssue.localNetworkDenied }
-            if localConnection.status != .connected { throw DiscoveryIssue.vpnDisconnected }
+            if !canDiscoverPhone { throw DiscoveryIssue.vpnDisconnected }
             if verifiedAttempt { throw DiscoveryIssue.verificationFailed }
             throw discoveryActive ? DiscoveryIssue.noResponse : DiscoveryIssue.browserStopped
         }

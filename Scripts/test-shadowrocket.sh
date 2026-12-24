@@ -1,4 +1,5 @@
 #!/bin/bash
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 # Run the production external-route controller against a deterministic phone.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,13 +11,22 @@ sed -e '/^#if os(iOS)$/d' -e '/^#endif$/d' -e '/^@preconcurrency import NetworkE
 cat > "$tmp/Tests.swift" <<'SWIFT'
 import Foundation
 public enum NEVPNStatus { case connected, disconnected }
-@MainActor enum ExistingLocalRoute {
+enum ExistingLocalRoute {
+    private static let state = NSLock()
+    nonisolated(unsafe) private static var value: Route?
+
     typealias Route = Int
-    static var active: Set<UInt32> = []
-    static var verified: Route?
+    @MainActor static var active: Set<UInt32> = []
+    static var verified: Route? {
+        get { state.withLock { value } }
+        set { state.withLock { value = newValue } }
+    }
     static func current() -> Route? { verified }
     static func verify() async -> Route? { verified }
-    static func activeTunnels() throws -> Set<UInt32> { active }
+    static func inspect() async -> (route: Route?, result: LocalRouteProbe) {
+        (verified, verified == nil ? .noEcho : .tcp)
+    }
+    @MainActor static func activeTunnels() throws -> Set<UInt32> { active }
 }
 
 @main struct Checks {
@@ -31,9 +41,19 @@ public enum NEVPNStatus { case connected, disconnected }
             return true
         })
         @MainActor func allow() async -> Bool { prompts += 1; return true }
+        ExistingLocalRoute.active = [4]
+        let noEcho = try await connection.probeExisting()
+        precondition(!noEcho && connection.status == .disconnected && launches == 0 && prompts == 0)
+        ExistingLocalRoute.active = []
         ExistingLocalRoute.verified = 1
+        let reflected = try await connection.probeExisting()
+        precondition(reflected && connection.status == .connected && launches == 0)
         try await connection.connect(confirmSwitch: allow)
         precondition(launches == 0 && prompts == 0 && connection.status == .connected)
+        let valid = connection.routeValidator()
+        precondition(valid())
+        ExistingLocalRoute.verified = 9
+        precondition(!valid())
         ExistingLocalRoute.verified = nil
         precondition(connection.status == .disconnected)
         try await connection.connect(confirmSwitch: allow)

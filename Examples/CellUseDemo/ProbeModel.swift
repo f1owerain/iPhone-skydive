@@ -22,6 +22,7 @@ import Vision
 @MainActor final class PhoneNetworkProbe {
     private let browser = NWBrowser(for: .bonjour(type: "_remotepairing._tcp", domain: nil), using: .tcp)
     private(set) var denied = false
+    var serviceVisible: Bool { !browser.browseResults.isEmpty }
     init() {
         browser.stateUpdateHandler = { [weak self] state in
             switch state {
@@ -46,79 +47,84 @@ final class ProbeModel {
             return accepted
         }
     )
-    private(set) var possibleVPNConflict = false
     private(set) var checkingVPN = false
-    private(set) var chatGPTUnreachable = false
+    private(set) var chatGPTReachability: ChatGPTReachability.Result = .unknown
+    var chatGPTUnreachable: Bool { chatGPTReachability == .unreachable }
     @ObservationIgnored private var connectivityCheck: Task<Void,Never>?
-    @ObservationIgnored private var vpnBaseline: ChatGPTReachability.Result = .unknown
 
-    func connectLocalVPN(confirmSwitch: @MainActor () async -> Bool) async throws {
-        let generation = localConnection.manualStartGeneration
-        if localConnection.status != .connected { clearVPNWarning() }
-        // Baseline is best-effort. Never wait for it or mistake a late response
-        // on the new route for evidence that the old one worked.
-        let baseline = Task { @MainActor in
-            guard localConnection.status != .connected else { return }
-            let result = await ChatGPTReachability.check()
-            guard !Task.isCancelled, generation == localConnection.manualStartGeneration,
-                  localConnection.status != .connected else { return }
-            vpnBaseline = result
-        }
-        defer { baseline.cancel() }
-        let started = SupportTrace.now
-        SupportTrace.log(.vpn,"检查本机连接",.info,[.connected:localConnection.status == .connected ? 1 : 0])
-        do {
-            try await localConnection.connect(confirmSwitch:confirmSwitch)
-            try Task.checkCancellation()
-        } catch {
-            SupportTrace.failure(.vpn,"本机连接未完成",error)
-            SupportTrace.log(.vpn,"结束等待本机连接",.info,[.elapsedMs:SupportTrace.since(started)])
-            throw error
-        }
-        SupportTrace.log(.vpn,"本机连接验证通过",.info,[.elapsedMs:SupportTrace.since(started),
-            .connected:localConnection.status == .connected ? 1 : 0])
-        guard generation != localConnection.manualStartGeneration else {
-            if localConnection.usingExistingRoute { clearVPNWarning() }
-            return
-        }
-        checkVPNReachability()
-    }
-
+    // This probe is independent of local discovery and never sends a session offer.
     func checkVPNReachability() {
-        guard localConnection.status == .connected, !localConnection.usingExistingRoute else {
-            clearVPNWarning()
-            return
-        }
         connectivityCheck?.cancel()
-        let generation = localConnection.manualStartGeneration
-        let before = vpnBaseline
         checkingVPN = true
         connectivityCheck = Task { [weak self] in
-            let after = await ChatGPTReachability.afterSwitch()
+            let result = await ChatGPTReachability.afterSwitch()
             guard let self, !Task.isCancelled else { return }
             checkingVPN = false
-            guard generation == localConnection.manualStartGeneration,
-                  localConnection.status == .connected, !localConnection.usingExistingRoute else {
-                clearVPNWarning()
-                return
-            }
-            chatGPTUnreachable = after == .unreachable
-            possibleVPNConflict = ChatGPTReachability.possibleConflict(before:before, after:after)
+            chatGPTReachability = result
         }
     }
 
     var vpnRecoveryHint: String {
-        possibleVPNConflict
-            ? "Skydive 连接后，ChatGPT 停止响应。请检查小火箭的连接，再返回重试。"
-            : "无法连接 ChatGPT。请检查网络。如需使用其他 VPN，请断开 Skydive，再到对应的应用中重新连接 VPN。"
+        "两次尝试均无法连接 ChatGPT。请检查代理节点和网络。手机控制通道单独检测，无需断开小火箭。"
     }
 
     func clearVPNWarning() {
         connectivityCheck?.cancel()
-        vpnBaseline = .unknown
         checkingVPN = false
-        chatGPTUnreachable = false
-        possibleVPNConflict = false
+        chatGPTReachability = .unknown
+    }
+
+    // Direct means discovery is permitted, never that the device is connected.
+    var canDiscoverPhone: Bool { routeMode == .direct || localConnection.status == .connected }
+    @ObservationIgnored var waitingForPhone = false
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var pathRetry: Task<Void,Never>?
+    @ObservationIgnored private var previousPath: NWPath?
+    private(set) var pathUnavailable = false
+
+    func selectControlRoute() async throws {
+        try Task.checkCancellation()
+        pathRetry?.cancel()
+        checkVPNReachability()
+        let reflected = try await localConnection.probeExisting()
+        try Task.checkCancellation()
+        routeMode = .automatic(reflected: reflected)
+        SupportTrace.log(.vpn, reflected ? "本机回环通过" : "尝试本机 Bonjour 直连")
+    }
+
+    private func watchControlPath() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            Task { @MainActor in
+                guard let self, let monitor, self.pathMonitor === monitor else { return }
+                let previous = self.previousPath
+                self.previousPath = path
+                self.pathUnavailable = path.status == .unsatisfied
+                guard let previous, previous != path else { return }
+                self.pathRetry?.cancel()
+                guard path.status == .satisfied, !self.backgrounded else { return }
+                self.pathRetry = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                    guard let self, !Task.isCancelled, !self.discoveryStoppedByUser,
+                          !self.backgrounded, UIApplication.shared.applicationState == .active else { return }
+                    self.checkVPNReachability()
+                    // Never replace an active client, replay input, or restart screen sharing.
+                    guard self.canStart, !self.waitingForPhone, !self.devices.isEmpty,
+                          self.lastFailure != .peerAuthenticationFailed, self.lastFailure != .pairingRejected,
+                          await self.routeDiagnostics?.hasTerminalFailure() == false,
+                          !Task.isCancelled, self.canStart, !self.waitingForPhone,
+                          let reflected = try? await self.localConnection.probeExisting(),
+                          await self.routeDiagnostics?.hasTerminalFailure() == false,
+                          self.lastFailure != .peerAuthenticationFailed, self.lastFailure != .pairingRejected,
+                          !Task.isCancelled, self.canStart, !self.waitingForPhone,
+                          !self.backgrounded, !self.discoveryStoppedByUser else { return }
+                    try? await self.restartPhoneDiscovery(mode: .automatic(reflected: reflected))
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "skydive.control.path"))
     }
 
     // Match the exact Settings row without exposing the phone name, a device
@@ -343,10 +349,10 @@ final class ProbeModel {
         (!extendedRun || (continuedWork.running && ProcessInfo.processInfo.systemUptime - runStartedAt <= 25))
     }
 
-    var routeMode: ConnectionRoute.Mode = .skyPhone
+    private(set) var routeMode: ConnectionRoute.Mode = .direct
     var vpnPeer = "10.7.0.1"
-    private(set) var routeSnapshot = RouteDiagnostics.Snapshot(mode: .skyPhone)
-    private(set) var routeMessage = "请开启小火箭并保持无线局域网开启，以便查找设备。"
+    private(set) var routeSnapshot = RouteDiagnostics.Snapshot(mode: .direct)
+    private(set) var routeMessage = "保持无线局域网开启，允许访问本地网络。"
     private(set) var applyingRoute = false
 
     struct TransportEvent: Encodable {
@@ -425,14 +431,21 @@ final class ProbeModel {
     }
 
     func prepare() async {
-        guard !initialized else { return }
-        routeMode = .skyPhone
+        if initialized {
+            if discoveryStoppedByUser || routeSnapshot.mode != routeMode {
+                // The old client captured the previous route, even if the vault is unchanged.
+                await availability.stop()
+                guard !Task.isCancelled, !pairing, !connecting, !hasSession else { return }
+                initialized = false
+                client = nil
+            } else { return }
+        }
         vpnPeer = TunnelConfiguration.standard.deviceAddress
         await configureClient()
     }
 
-    @ObservationIgnored private var freshClient: ((UUID?, String) throws -> DeviceHubClient)?
-    func restartPhoneDiscovery(hostName: String? = nil) async throws {
+    @ObservationIgnored private var freshClient: (@MainActor (UUID?, String, ConnectionRoute.Mode) throws -> DeviceHubClient)?
+    func restartPhoneDiscovery(hostName: String? = nil, mode: ConnectionRoute.Mode? = nil) async throws {
         guard canStart, !backgrounded, let freshClient else { return }
         let observer = routeDiagnostics
         await availability.stop()
@@ -441,11 +454,14 @@ final class ProbeModel {
         // DeviceHub schedules Bonjour teardown asynchronously. A fresh browser
         // isolates this attempt from late cleanup while reusing the same vault.
         guard let observer else { return }
-        let discoveryID = await observer.replaceDiscovery()
+        let next = mode ?? routeMode
+        let discoveryID = await observer.replaceDiscovery(mode: next)
         // Keep the idle client in sync even if Stop arrived during the actor hop.
         guard observer === routeDiagnostics else { return }
         let name = hostName ?? pairingHostName
-        client = try freshClient(discoveryID, name)
+        client = try freshClient(discoveryID, name, next)
+        routeMode = next
+        routeSnapshot = RouteDiagnostics.Snapshot(mode: next)
         pairingHostName = name
         try Task.checkCancellation()
         guard canStart, !backgrounded, !discoveryStoppedByUser else { return }
@@ -471,19 +487,28 @@ final class ProbeModel {
             // coincided with loss of microphone input across apps on iOS.
             let base = try NativeSessionClient.deviceHubLive(probeScreenshots: true)
             let vault = pairingVault
-            let makeClient = { (id: UUID?, name: String) throws -> DeviceHubClient in
+            let peer = vpnPeer
+            let control = localConnection
+            let makeClient = { @MainActor (id: UUID?, name: String, mode: ConnectionRoute.Mode) throws -> DeviceHubClient in
+                let route = try ConnectionRoute(mode: mode, peer: peer)
                 let configuration = try DeviceHubTransportConfiguration(
                     controllerDisplayName: name, controllerModel: "Mac17,7",
                     remoteTargetPolicy: .authenticatedDevices)
-                let native = RoutedNativeClient.wrap(base, route: route, diagnostics: routeRecorder, discoveryID: id)
+                let valid = control.routeValidator()
+                let native = RoutedNativeClient.wrap(base, route: route, diagnostics: routeRecorder, discoveryID: id,
+                    check: { route in
+                        if route.mode != .direct && !valid() { return .unavailable }
+                        return VPNRouteCheck.status(for: route)
+                    })
                 return DeviceHubClient.live(nativeSessions: native, configuration: configuration,
                     diagnostics: diagnostics.recorder, pairingPersistence: vault)
             }
             freshClient = makeClient
-            client = try makeClient(nil, pairingHostName)
+            client = try makeClient(nil, pairingHostName, route.mode)
+            routeSnapshot = RouteDiagnostics.Snapshot(mode: route.mode)
             devices = try await client!.pairedDevices()
             initialized = true
-            message = "请保持小火箭开启。Skydive 将通过所选路由验证已保存的配对。"
+            message = "正在查找这台 iPhone 并验证已保存的配对。"
             await refreshRouteDiagnostics()
             startDiscovery()
         } catch {
@@ -523,10 +548,12 @@ final class ProbeModel {
             routeMessage = "验证失败（\(event.code ?? "未知")），所处阶段为\(event.stage ?? "未知")。"
         } else {
             switch snapshot.path {
-            case .direct: routeMessage = "已选择无线局域网直连进行对比。"
+            case .direct: routeMessage = "正在验证 Bonjour 发现的本机服务。"
             case .tunnel: routeMessage = "已检测到 VPN 路由。正在等待配对验证…"
             case .localAddress: routeMessage = "这是接口地址。请输入小火箭中的设备 IP（Device IP），不要填隧道 IP（Tunnel IP）。"
-            case .otherInterface: routeMessage = "当前流量未通过 VPN。请开启小火箭并检查设备 IP。"
+            case .otherInterface: routeMessage = snapshot.mode == .direct
+                ? "发现的服务地址不属于本机，已停止直连。"
+                : "未找到经过验证的 VPN 回环，已保留当前连接。"
             case .unavailable: routeMessage = "正在等待发现设备，请保持无线局域网和小火箭开启。"
             }
         }
@@ -665,6 +692,7 @@ final class ProbeModel {
     func startDiscovery() {
         guard initialized, let client, !availability.isRunning else { return }
         discoveryStoppedByUser = false
+        watchControlPath()
         discoveryActive = true
         discoveryStarts += 1
         discoveryEndReason = nil
@@ -988,6 +1016,11 @@ final class ProbeModel {
         continuedWork.finish(success: false)
         closing = true
         discoveryStoppedByUser = true
+        pathRetry?.cancel()
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        previousPath = nil
+        pathUnavailable = false
         if pairing && !pairedNow { pairingFailed(.cancelled) }
         pairingWork.finish(success: pairedNow)
         pairingTask?.cancel()

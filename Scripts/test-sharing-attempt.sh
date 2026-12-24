@@ -1,4 +1,5 @@
 #!/bin/bash
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -59,5 +60,5 @@ for stopBeforeStart in [true, false] {
 }
 print("Picker cancellation, repeat selection, stop, timeouts, late events, readiness and explicit restart passed")
 SWIFT
-xcrun swiftc Examples/CellUseDemo/SharingAttempt.swift "$tmp/main.swift" -o "$tmp/test"
+swiftc Examples/CellUseDemo/SharingAttempt.swift "$tmp/main.swift" -o "$tmp/test"
 "$tmp/test"

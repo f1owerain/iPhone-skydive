@@ -1,3 +1,4 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import Foundation
 
 /// The VPN peer is deliberately distinct from the phone's own interface address.
@@ -47,5 +48,44 @@ public struct ConnectionRoute: Sendable, Equatable {
 
     public func port(advertised: UInt16) -> UInt16 {
         mode == .localVPN ? Self.standardPort : advertised
+    }
+}
+
+/// A candidate only. Pair Verify and the live screen/input gates still decide readiness.
+public extension ConnectionRoute.Mode {
+    static func automatic(reflected: Bool) -> Self {
+        reflected ? .vpnAdvertisedPort : .direct
+    }
+}
+
+/// Bonjour may also advertise a different phone on the same LAN. Direct mode
+/// accepts only an address currently assigned to this device. An IPv6 link-local
+/// address is meaningful only on the interface on which it was resolved.
+public enum LocalServiceAddress {
+    public static func matches(_ address: [UInt8], scope: UInt32,
+                               local: [UInt8], interface: UInt32) -> Bool {
+        guard interface != 0, address.count == local.count, address.contains(where: { $0 != 0 }) else {
+            return false
+        }
+        switch address.count {
+        case 4:
+            return scope == 0 && address[0] != 0 && address[0] != 127 &&
+                address[0] < 224 && address == local
+        case 16:
+            guard address[0] != 0xff, address.dropLast().contains(where: { $0 != 0 }),
+                  !address.starts(with: Array(repeating: 0, count: 10) + [255, 255]) else { return false }
+            if address[0] == 0xfe && address[1] & 0xc0 == 0x80 {
+                guard scope == interface else { return false }
+                // Darwin may embed the zone in bytes 2–3 of a link-local address.
+                func validZone(_ bytes: [UInt8]) -> Bool {
+                    let zone = UInt32(bytes[2]) << 8 | UInt32(bytes[3])
+                    return zone == 0 || zone == interface
+                }
+                return validZone(address) && validZone(local) &&
+                    address.prefix(2) == local.prefix(2) && address.dropFirst(4) == local.dropFirst(4)
+            }
+            return scope == 0 && address == local
+        default: return false
+        }
     }
 }

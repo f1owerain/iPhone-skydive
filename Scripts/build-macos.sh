@@ -6,12 +6,23 @@ if [[ "$(uname -s)" != Darwin ]]; then
   echo "The iOS app build requires macOS and Xcode 27." >&2
   exit 1
 fi
-for tool in python3 git rustup cargo rg xcodegen xcodebuild; do
+if [[ "$(uname -m)" != arm64 ]]; then
+  echo "Use a native arm64 terminal on an Apple Silicon Mac." >&2
+  exit 1
+fi
+for tool in python3 git rustup cargo rg xcodegen xcodebuild xcrun rsync patch; do
   command -v "$tool" >/dev/null || { echo "Missing build tool: $tool" >&2; exit 1; }
 done
 # Drain all output: grep -q can close the pipe before xcodebuild writes its
 # build-number line, which makes xcodebuild crash under pipefail.
 xcodebuild -version | grep -E '^Xcode 27(\.|$)' >/dev/null || { echo 'Select Xcode 27 with xcode-select.' >&2; exit 1; }
+for platform in iphoneos iphonesimulator; do
+  sdk=$(xcrun --sdk "$platform" --show-sdk-version)
+  [[ "$sdk" == 27.* ]] || { echo "Missing $platform 27 SDK" >&2; exit 1; }
+  printf '%s SDK %s\n' "$platform" "$sdk"
+done
+xcrun swiftc --version
+python3 Scripts/check-shadowrocket.py
 python3 Scripts/bootstrap.py
 export RUSTUP_TOOLCHAIN=1.95.0
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal

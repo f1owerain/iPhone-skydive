@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 """Check trial source configuration and, when supplied, an unsigned IPA."""
 import plistlib
 import re
@@ -77,6 +78,14 @@ def check_project():
     route = source("Sources/CellUseTunnel/ShadowrocketConnection.swift")
     require(route.count("shadowrocket://connect") == 1 and "ExistingLocalRoute.verify()" in route,
             "Expected one fixed launch URL and verified local route")
+    model = source("Examples/CellUseDemo/ProbeModel.swift")
+    require("localConnection.probeExisting()" in model and "localConnection.connect(" not in model,
+            "Automatic discovery must not launch a VPN")
+    diagnostics = source("Examples/CellUseDemo/NetworkDiagnosticsView.swift")
+    require(all(item in diagnostics for item in ("网络诊断", "ChatGPT", "Bonjour", "choice.confirm()",
+            "canOfferManualStart", "confirmSwitch: { false }")), "Missing diagnostics or manual start guard")
+    require("VPNRouteCheck.isOnThisDevice" in source("Runtime/Sources/PhoneProbeRouting/RoutedNativeClient.swift"),
+            "Missing same-device validation")
     package = source("Package.swift")
     for name in ["CellUsePacketTunnelProvider.swift", "CellUseTunnelController.swift"]:
         require(name in package.split("exclude: [", 1)[1].split("]", 1)[0],
@@ -88,7 +97,7 @@ def check_project():
     check_language(plistlib.loads((root / "Config/Activity.plist").read_bytes()))
     require("developmentLanguage: zh-Hans" in spec, "Unexpected development language")
     samples = {
-        "CellUseDemo/GlideHome.swift": ["内置提示词", "诊断日志", "连接 ChatGPT", "手机控制", "开始共享", "设置", "用量与历史记录"],
+        "CellUseDemo/GlideHome.swift": ["内置提示词", "网络诊断", "诊断日志", "连接 ChatGPT", "手机控制", "开始共享", "设置", "用量与历史记录"],
         "CellUseDemo/PhoneSetup.swift": ["在设置中批准配对", "重试配对", "准备 iPhone", "允许访问本地网络"],
         "CellUseDemo/VPNChoice.swift": ["打开小火箭", "我需要保留当前 VPN", "10.7.0.1/32"],
         "CellUseDemo/SessionNotifications.swift": ["发送测试通知", "通知中心"],
@@ -120,10 +129,13 @@ def check_ipa(path):
         bundle = info["CFBundleIdentifier"]
         require(bundle == "com.skyphone.rockettrial", "Expected the trial bundle ID")
         check_info(info, bundle)
+        expected = plistlib.loads((root / "Config/Info.plist").read_bytes())
+        require(info.get("CFBundleVersion") == expected["CFBundleVersion"], "Unexpected IPA build number")
         plugins = [n for n in names if n.endswith(".appex/Info.plist")]
         require(len(plugins) == 1, "Expected exactly one extension")
         activity = plistlib.loads(archive.read(plugins[0]))
         check_language(activity)
+        require(activity.get("CFBundleVersion") == info["CFBundleVersion"], "Extension build mismatch")
         require(any(n.endswith("/zh-Hans.lproj/InfoPlist.strings") for n in names),
                 "Chinese permission strings were not packaged")
         require(activity["CFBundleDisplayName"] == "Skydive", "Unexpected packaged Live Activity name")

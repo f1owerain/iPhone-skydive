@@ -1,4 +1,9 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import PhoneProbeCore
 
@@ -9,13 +14,45 @@ public enum VPNRouteStatus: String, Codable, Sendable {
 /// UDP connect chooses a source through the routing table without sending data.
 /// A utun existing somewhere is insufficient: this destination must use it.
 public enum VPNRouteCheck {
+    // Only examine assigned addresses. Never scan a subnet or guess a service port.
+    public static func isOnThisDevice(_ address: Data, scope: UInt32) -> Bool {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return false }
+        defer { freeifaddrs(first) }
+        let bytes = Array(address)
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let item = entry.pointee
+            guard item.ifa_flags & UInt32(IFF_UP) != 0, item.ifa_flags & UInt32(IFF_LOOPBACK) == 0,
+                  let addr = item.ifa_addr else { continue }
+            let local: [UInt8]
+            switch Int32(addr.pointee.sa_family) {
+            case AF_INET:
+                let ip = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                local = withUnsafeBytes(of: ip) { Array($0) }
+            case AF_INET6:
+                let ip = addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+                local = withUnsafeBytes(of: ip) { Array($0) }
+            default: continue
+            }
+            if LocalServiceAddress.matches(bytes, scope: scope, local: local,
+                                           interface: if_nametoindex(item.ifa_name)) { return true }
+        }
+        return false
+    }
+
     public static func status(for route: ConnectionRoute) -> VPNRouteStatus {
         guard route.mode != .direct else { return .direct }
+        #if canImport(Darwin)
         let descriptor = socket(AF_INET, SOCK_DGRAM, 0)
+        #else
+        let descriptor = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
+        #endif
         guard descriptor >= 0 else { return .unavailable }
         defer { close(descriptor) }
         var destination = sockaddr_in()
+        #if canImport(Darwin)
         destination.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
         destination.sin_family = sa_family_t(AF_INET)
         destination.sin_port = ConnectionRoute.standardPort.bigEndian
         guard route.peerHost.withCString({ inet_pton(AF_INET, $0, &destination.sin_addr) }) == 1 else {
@@ -23,7 +60,7 @@ public enum VPNRouteCheck {
         }
         let connected = withUnsafePointer(to: &destination) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
         guard connected == 0 else { return .unavailable }
@@ -45,7 +82,8 @@ public enum VPNRouteCheck {
             // Catch accidentally pasting the VPN's Tunnel IP instead of Device IP.
             if ip == destination.sin_addr.s_addr { return .localAddress }
             if ip == source.sin_addr.s_addr,
-               String(cString: item.pointee.ifa_name).hasPrefix("utun") {
+               item.pointee.ifa_flags & UInt32(IFF_UP) != 0,
+               ["utun", "ppp", "ipsec"].contains(where: { String(cString: item.pointee.ifa_name).hasPrefix($0) }) {
                 sourceOnTunnel = true
             }
         }

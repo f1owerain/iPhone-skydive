@@ -49,22 +49,34 @@ jobs:
         run: |
           bash Scripts/test-session-options.sh
           bash Scripts/test-support-log.sh
+      - name: Test route selection, recovery and authentication
+        run: bash Scripts/test-route-compatibility.sh
       - name: Build release IPA without signing credentials
         id: release
         run: bash Scripts/build-macos.sh
       - name: Verify archive and generate checksum
+        id: archive
         run: |
           set -euo pipefail
+          git rev-parse HEAD > .build/BUILD-INFO.txt
+          xcodebuild -version >> .build/BUILD-INFO.txt
+          xcrun --sdk iphoneos --show-sdk-version >> .build/BUILD-INFO.txt
+          xcrun swiftc --version >> .build/BUILD-INFO.txt
+          build=$(plutil -extract CFBundleVersion raw Config/Info.plist)
+          [[ "$build" =~ ^[0-9]+$ ]]
+          ipa="Skydive-zh-Hans-${build}-unsigned.ipa"
           cd .build
           unzip -tq cell-use-demo-unsigned.ipa
-          mv cell-use-demo-unsigned.ipa Skydive-zh-Hans-118-unsigned.ipa
-          shasum -a 256 Skydive-zh-Hans-118-unsigned.ipa > SHA256SUMS
+          mv cell-use-demo-unsigned.ipa "$ipa"
+          shasum -a 256 "$ipa" > SHA256SUMS
+          echo "ipa=$ipa" >> "$GITHUB_OUTPUT"
       - name: Save unsigned IPA for local signing
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Skydive-zh-Hans-unsigned
           path: |
-            .build/Skydive-zh-Hans-118-unsigned.ipa
+            .build/${{ steps.archive.outputs.ipa }}
+            .build/BUILD-INFO.txt
             .build/SHA256SUMS
           include-hidden-files: true
           retention-days: 3

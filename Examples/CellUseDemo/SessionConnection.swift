@@ -105,6 +105,7 @@ enum ChatGPTReachability {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 3
         config.timeoutIntervalForResource = 4
         let session = URLSession(configuration:config)
         defer { session.invalidateAndCancel() }
@@ -112,7 +113,9 @@ enum ChatGPTReachability {
         request.httpMethod = "HEAD"
         do {
             let (_, response) = try await session.data(for:request)
-            return response is HTTPURLResponse ? .reachable : .unknown
+            guard let http = response as? HTTPURLResponse, http.url?.scheme == "https",
+                  http.url?.host?.lowercased() == "chatgpt.com" else { return .unknown }
+            return .reachable
         } catch {
             return isNetworkFailure(error) ? .unreachable : .unknown
         }
@@ -123,10 +126,13 @@ enum ChatGPTReachability {
     static func afterSwitch(probe: @Sendable () async -> Result = { await check() }) async -> Result {
         guard !Task.isCancelled else { return .unknown }
         let first = await probe()
+        guard !Task.isCancelled else { return .unknown }
         guard first == .unreachable else { return first }
         do { try await Task.sleep(for: .milliseconds(600)) }
         catch { return .unknown }
-        return await probe()
+        guard !Task.isCancelled else { return .unknown }
+        let second = await probe()
+        return Task.isCancelled ? .unknown : second
     }
 
     static func possibleConflict(before: Result, after: Result) -> Bool {

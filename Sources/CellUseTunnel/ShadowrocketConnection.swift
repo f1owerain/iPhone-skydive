@@ -1,4 +1,9 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import Foundation
+
+public enum LocalRouteProbe: Sendable, Equatable {
+    case udp, tcp, noPath, noEcho
+}
 
 /// Opens only a fixed URL. A successful open never implies a usable phone route.
 @MainActor
@@ -11,7 +16,7 @@ enum ShadowrocketHandoff {
             case .unavailable:
                 "无法打开小火箭。请安装小火箭或手动连接，然后返回重试。"
             case .noLoopback:
-                "请前往小火箭的“设置 → 其他（杂项）”，开启“包含路由 10.7.0.1/32”，重新连接，再返回 Skydive 重试。"
+                "未验证到本机回环。请保留当前代理，在“手机控制”中尝试本机直连。"
             }
         }
     }
@@ -42,7 +47,7 @@ enum ShadowrocketHandoff {
         // pairing in the background. Bound both the return wait and retries.
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         var attempts = 0
-        while attempts < 18 && ContinuousClock.now < deadline {
+        while attempts < 5 && ContinuousClock.now < deadline {
             try await pause()
             try Task.checkCancellation()
             guard ContinuousClock.now < deadline else { break }
@@ -95,6 +100,36 @@ public final class ShadowrocketConnection {
         return true
     }
 
+    /// Passive check for the automatic path. Never sends a URL or edits a VPN.
+    public func probeExisting() async throws -> Bool {
+        guard !busy else { throw TunnelError.operationInProgress }
+        try Task.checkCancellation()
+        guard active() else { throw CancellationError() }
+        busy = true
+        cancelled = false
+        route = nil
+        defer { busy = false }
+        let result = try await verify()
+        try check()
+        guard active() else { throw CancellationError() }
+        return result
+    }
+
+    // Pin a browser to the exact interface and address that returned our nonce.
+    public func routeValidator() -> @Sendable () -> Bool {
+        let verified = route
+        return { verified != nil && ExistingLocalRoute.current() == verified }
+    }
+
+    public static var canOfferManualStart: Bool {
+        (try? ExistingLocalRoute.activeTunnels().isEmpty) == true
+    }
+
+    public static func inspectRoute() async -> LocalRouteProbe {
+        await ExistingLocalRoute.inspect().result
+    }
+
+    /// Only a separate user-initiated action can open Shadowrocket.
     public func connect(confirmSwitch: @MainActor () async -> Bool) async throws {
         guard !busy else { throw TunnelError.operationInProgress }
         try Task.checkCancellation()
@@ -131,6 +166,7 @@ public final class ShadowrocketConnection {
         guard !busy, !cancelled, active() else { return false }
         busy = true
         defer { busy = false }
+        route = nil
         return try await verify()
     }
 
