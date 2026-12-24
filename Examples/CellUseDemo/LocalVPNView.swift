@@ -41,6 +41,8 @@ struct LocalVPNView: View {
     @State private var path = CellularStartup.Path.unknown
     @State private var message = ""
     @State private var setup = false
+    @State private var filesReady: Bool?
+    @State private var downloading = false
     #if SKYDIVE_EMBEDDED_VPN
     @State private var ownStatus: NEVPNStatus?
     #endif
@@ -143,6 +145,29 @@ struct LocalVPNView: View {
         }
     }
 
+    private func prepareFiles() {
+        guard idle, model.canEditPeer, pending == nil, filesReady == false else { return }
+        downloading = true
+        message = ""
+        operation = Task { @MainActor in
+            defer {
+                downloading = false
+                operation = nil
+                refresh += 1
+            }
+            do {
+                try Task.checkCancellation()
+                try await DDIPrefetch.fetch()
+                try Task.checkCancellation()
+                filesReady = await DDIPrefetch.isCached()
+                message = filesReady == true ? "文件已校验。请按需手动切换 VPN。" : "缓存不完整，请重新下载。"
+            } catch {
+                message = Task.isCancelled ? "下载已取消。已校验的文件可以复用。" :
+                    "下载或校验失败。请检查外网后重试，或稍后在手机设置中准备。"
+            }
+        }
+    }
+
     private func inspect() async {
         guard phase == .active, operation == nil, !setup else { return }
         checking = true
@@ -150,6 +175,7 @@ struct LocalVPNView: View {
         defer { checking = false }
         model.checkVPNReachability()
         async let interfaces = CellularStartup.Path.sample()
+        async let cached = DDIPrefetch.isCached()
         #if SKYDIVE_EMBEDDED_VPN
         let status = try? await model.embeddedVPN.refreshOwnStatus()
         guard !Task.isCancelled else { return }
@@ -158,7 +184,9 @@ struct LocalVPNView: View {
         let peer = model.vpnPeer
         let result = await ShadowrocketConnection.inspectRoute(peer: peer)
         let available = await interfaces
+        let prepared = await cached
         guard !Task.isCancelled, phase == .active, peer == model.vpnPeer else { return }
+        filesReady = prepared
         path = available
         echo = result
     }
@@ -237,8 +265,21 @@ struct LocalVPNView: View {
 
     var body: some View {
         Form {
-            if operation != nil { ProgressView("正在处理…") }
+            if operation != nil && !downloading { ProgressView("正在处理…") }
             if !message.isEmpty { Section { Text(message) } }
+            Section("切换前准备（可选）") {
+                if downloading {
+                    ProgressView("正在下载并校验文件…")
+                    Button("取消下载", role: .cancel) { operation?.cancel() }
+                } else if filesReady == true {
+                    Label("开发者镜像文件已校验", systemImage: "checkmark.circle")
+                } else {
+                    Button("预下载准备文件（约 21 MB）") { prepareFiles() }
+                        .disabled(!idle || !model.canEditPeer || filesReady == nil)
+                }
+                Text("首次设置时，可在小火箭仍连接时下载。已准备好手机可跳过。仅缓存本应用的公开文件，不发起配对。设备授权时仍可能需要联网。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             localSection
             checks
             Section("只有蜂窝数据时") {

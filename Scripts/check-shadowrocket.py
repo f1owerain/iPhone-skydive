@@ -90,7 +90,8 @@ def check_project():
     require(all(t in panel for t in ("#if SKYDIVE_EMBEDDED_VPN", "request(.start)", "request(.internet)",
             ".alert(item: $pending)", "request.context.stillValid", "eligible: { eligible() }",
             "model.embeddedVPN.stopOwnProfile()", "openInternetProxy(afterConfirmation:", "inspectRoute(peer:",
-            "model.checkVPNReachability()", "testflight.apple.com/join/wYbNqWHp", "免费签名版")),
+            "model.checkVPNReachability()", "testflight.apple.com/join/wYbNqWHp", "免费签名版",
+            "DDIPrefetch.isCached()", "try await DDIPrefetch.fetch()", "取消下载", "预下载准备文件")),
             "Missing manual switch gate or Local VPN checks")
     require("model.embeddedVPN.connect(" in panel and panel.count(".embeddedVPN.connect(") == 1,
             "Unexpected VPN start path")

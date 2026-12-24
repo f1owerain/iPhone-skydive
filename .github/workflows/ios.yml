@@ -49,6 +49,12 @@ jobs:
         run: |
           bash Scripts/test-session-options.sh
           bash Scripts/test-support-log.sh
+          bash Scripts/test-ddi-prefetch.sh
+      - name: Verify pinned developer image downloads on macOS
+        continue-on-error: true
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
+        run: bash Scripts/test-ddi-prefetch.sh --live
       - name: Test route selection, recovery and authentication
         run: bash Scripts/test-route-compatibility.sh
       - name: Build Personal Team and embedded VPN IPAs without signing credentials
