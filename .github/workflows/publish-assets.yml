@@ -1,0 +1,112 @@
+# Modified by f1owerain for iPhone-skydive. See Docs/releasing.md.
+name: Attach verified IPAs to a prerelease
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "Build number from the existing prerelease, for example 122"
+        type: string
+        required: true
+      run_id:
+        description: "Successful main branch iOS build run ID"
+        type: string
+        required: true
+      digest:
+        description: "Artifact SHA-256 from the verified build (64 lowercase hex characters)"
+        type: string
+        required: true
+      confirm_upload:
+        description: "Attach both unsigned IPAs, checksums and build info to this public prerelease"
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+concurrency:
+  group: publish-unsigned-ipas
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: inputs.confirm_upload && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # No checkout, third party actions, executable artifacts or signing secrets.
+      - name: Match original build and attach only the four verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_NUMBER: ${{ inputs.build }}
+          BUILD_RUN: ${{ inputs.run_id }}
+          ARCHIVE_SHA: ${{ inputs.digest }}
+        run: |
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          from subprocess import check_output, run
+          from zipfile import ZipFile
+          import json, os, re
+
+          def require(ok, reason):
+              if not ok:
+                  raise SystemExit(reason)
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          build = os.environ["BUILD_NUMBER"]
+          ident = os.environ["BUILD_RUN"]
+          digest = os.environ["ARCHIVE_SHA"]
+          require(re.fullmatch(r"[1-9][0-9]{0,8}", build), "Invalid build")
+          require(re.fullmatch(r"[1-9][0-9]{0,18}", ident), "Invalid run ID")
+          require(re.fullmatch(r"[0-9a-f]{64}", digest), "Invalid digest")
+          tag = "v0.30.0-" + build
+
+          def api(path):
+              return json.loads(check_output(["gh", "api", f"repos/{repo}/{path}"]))
+
+          def release():
+              info = api("releases/tags/" + tag)
+              require(info["tag_name"] == tag and info["prerelease"] and not info["draft"]
+                      and not info.get("immutable"), "Expected a published editable prerelease")
+              require(api("commits/" + tag)["sha"] == source, "Tag does not match build")
+              return {a["name"]: a["digest"] for a in info["assets"]}
+
+          job = api("actions/runs/" + ident)
+          source = job["head_sha"]
+          require(job["head_repository"]["full_name"] == repo and job["head_branch"] == "main"
+                  and job["path"] == ".github/workflows/ios.yml" and job["event"] == "workflow_dispatch"
+                  and job["conclusion"] == "success", "Unexpected build source")
+          existing = release()
+          candidates = [a for a in api(f"actions/runs/{ident}/artifacts")["artifacts"]
+                        if a["name"] == "Skydive-zh-Hans-unsigned" and not a["expired"]]
+          require(len(candidates) == 1 and candidates[0]["digest"] == "sha256:" + digest,
+                  "Artifact metadata mismatch")
+          archive = Path("build.zip")
+          with archive.open("xb") as stream:
+              run(["gh", "api", f"repos/{repo}/actions/artifacts/{candidates[0]['id']}/zip"],
+                  stdout=stream, check=True)
+          require(sha256(archive.read_bytes()).hexdigest() == digest, "Download mismatch")
+          ipas = [f"Skydive-zh-Hans-{build}-{v}-unsigned.ipa" for v in ("Personal", "EmbeddedVPN")]
+          names = ipas + ["BUILD-INFO.txt", "SHA256SUMS"]
+          with ZipFile(archive) as z:
+              require(sorted(z.namelist()) == sorted(names) and
+                      sum(i.file_size for i in z.infolist()) < 256 * 1024 * 1024, "Unexpected files")
+              for name in names:
+                  with Path(name).open("xb") as output:
+                      output.write(z.read(name))
+          hashes = {name: sha256(Path(name).read_bytes()).hexdigest() for name in names}
+          require(Path("BUILD-INFO.txt").read_text().splitlines()[0] == source, "Wrong source")
+          require(Path("SHA256SUMS").read_text().splitlines() ==
+                  [hashes[name] + "  " + name for name in ipas], "IPA hash mismatch")
+          require(all(name not in existing or existing[name] == "sha256:" + hashes[name]
+                      for name in names), "Refusing to replace an existing file")
+          missing = [n for n in names if n not in existing]
+          if missing:
+              run(["gh", "release", "upload", tag, *missing, "--repo", repo], check=True)
+          remote = release()
+          for name in names:
+              require(remote.get(name) == "sha256:" + hashes[name], "Published digest mismatch")
+              print(hashes[name], name)
+          PY
