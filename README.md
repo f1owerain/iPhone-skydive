@@ -3,25 +3,25 @@
 
 <img src="Docs/Brand/icon.png" width="100" align="right" alt="蓝绿色罗盘图标">
 
-用中文告诉 Skydive 想做什么，它会根据共享的 iPhone 画面尝试轻点、滑动、输入文字或打开应用。这个社区版本基于 [anandx/skydive-ios](https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469)，提供简体中文界面、Shadowrocket 连接、可编辑提示词和本地诊断日志。
+用中文告诉 Skydive 想做什么，它会根据共享的 iPhone 画面尝试轻点、滑动、输入文字或打开应用。这个社区版本基于 [anandx/skydive-ios](https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469)，提供简体中文界面、本机连接与外部 VPN 支持、可编辑提示词和本地诊断日志。
 
-**[下载已发布的未签名 IPA](https://github.com/f1owerain/iPhone-skydive/releases/latest)**　·　[Windows 安装指南](Docs/Shadowrocket-安装说明.md)　·　[更新说明](CHANGELOG.md)　·　[常见问题与排查](Docs/诊断日志.md)
+**[121 版源码与更新说明](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-121)**　·　[从源码构建](Docs/releasing.md)　·　[Windows 签名安装](Docs/Shadowrocket-安装说明.md)　·　[诊断日志](Docs/诊断日志.md)
 
-> [!NOTE]
-> **0.30.0（119）源码** 新增「设置 → 网络诊断」。使用 Shadowrocket 2.2.94 时，找不到旧路由开关也可直接进入「手机控制」。能否共存取决于当前 VPN 的回环能力和 iOS 对本机服务的访问限制。**iOS 27.3 真机共存、语音、截图、点击和输入尚未验证。**
+> [!WARNING]
+> **0.30.0（121）为源码预发布版。** 可以在 Wi-Fi 或蜂窝数据下尝试连接。已有 Wi-Fi 初始握手中断和仅 5G 下无可用本机地址的失败反馈，两种情况都可能显示 `LINK-01`。目前无法保证与 Shadowrocket 2.2.94 或任意 VPN 共存。请保留已保存的配对，先查看[分阶段排查说明](Docs/诊断日志.md#link-01)。
 
 > [!TIP]
 > **推荐使用默认提示词**，即「设置 → 内置提示词 → 手机操作说明」（第三档）。它会告诉模型这是 iPhone，并说明怎么回主屏幕、轻点、滑动和输入文字。第一次使用不用改设置。
 
 ## 开始之前
 
-- 需要一台运行 **iOS 27 或更高版本**的 iPhone，开启 Wi-Fi 和开发者模式。准备一台 Windows 电脑和数据线即可按下方步骤签名。
-- 使用 **Shadowrocket（小火箭）** 时保持当前连接即可。本机控制需要可用的 VPN 回环或能通过认证的本机直连。项目不提供代理服务、节点或订阅。
+- 需要一台运行 **iOS 27 或更高版本**的 iPhone，开启开发者模式，允许本地网络访问。可使用蜂窝数据或 Wi-Fi。准备一台 Windows 电脑和数据线即可按下方步骤签名。
+- 使用小火箭或其他 VPN 时请保留当前连接。本机控制需要可用的 VPN 回环或能通过认证的本机直连。项目不提供代理服务、节点或订阅。
 - 需要有 Skydive 访问权限的 ChatGPT 账号和可用网络。第三方 iPhone 客户端的兼容性取决于服务端，安装成功不代表账号已获权限。参阅 [OpenAI 的 Skydive 使用和额度说明](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)。
 
 ## 第一次安装
 
-1. 在 [Releases](https://github.com/f1owerain/iPhone-skydive/releases/latest) 核对版本号，再下载 **Assets** 下的未签名 IPA 和 `SHA256SUMS`。如果下载页仍显示 118，请按[该版说明](https://github.com/f1owerain/iPhone-skydive/blob/v0.30.0-118/Docs/Shadowrocket-安装说明.md)安装。要体验 119 的自动选路和网络诊断，请[从源码构建](#从源码构建)。
+1. 体验 121 版时，请[从源码构建](#从源码构建)，或在自己的公开 Fork 中手动编译。源码 ZIP 不能直接安装。若使用[已有的 IPA](https://github.com/f1owerain/iPhone-skydive/releases/latest)，请核对版本号并按对应说明操作。[118 版](https://github.com/f1owerain/iPhone-skydive/blob/v0.30.0-118/Docs/Shadowrocket-安装说明.md)没有 121 的蜂窝连接改动。
 2. 在 Windows 上使用 [Sideloadly](https://sideloadly.io/) 和自己的 Apple 账号进行本地签名。安装后按 iPhone 的系统提示完成信任和开发者模式设置。个人免费签名通常每 7 天需要重新签名。
 3. 打开 Skydive 的「设置 → 网络诊断」，允许本地网络权限。分别检查 ChatGPT 的 HTTPS 响应、外部 VPN 回环和 Bonjour 发现结果。即使没有回环，也可以继续尝试本机直连。
 4. 在 Skydive 里完成登录，进入「设置 → 手机控制」按引导配对。先运行「测试手机控制」，确认能看到应用内的轻点测试通过。
@@ -29,12 +29,20 @@
 
 遇到安装、配对或准备设备的问题，请看[逐步安装说明](Docs/Shadowrocket-安装说明.md)。
 
-## 这版更新了什么
+## 121 的连接改动
+
+- 优先检测当前 VPN 的 UDP 和 TCP 本机回环。没有有效回环时，尝试系统公布的本机配对服务，并保留原生身份验证。使用小火箭 2.2.94 时无需寻找旧版路由开关。
+- 仅在 VPN 明确提供其他本机回环设备地址时，才修改「设置 → 网络诊断 → 其他 VPN 的回环地址」。普通代理节点或隧道接口地址不能用作设备地址。
+- 「设置 → 网络诊断」新增可用网络、已尝试的本机地址数、IPv4 和 IPv6 尝试次数。HTTPS 可达只说明网站有响应，手机控制还需通过配对、画面与触控检查。
+
+详见[历次更新](CHANGELOG.md)。当前公开版没有内置 VPN 扩展，不会自动启动或切换 VPN。
+
+## 社区版功能
 
 | 改动 | 使用时的变化 |
 | --- | --- |
 | 简体中文界面 | 登录、配对、权限说明、共享引导、快捷指令、通知、实时活动和常见错误提示已汉化。模型回复和语音语言由各自的服务或语音引擎决定。 |
-| 小火箭连接 | 并行检查 UDP 和 TCP 回环，优先复用通过验证的现有路径。无有效回环时，尝试 Bonjour 公布的本机地址和端口。自动流程不会启动或切换 VPN。 |
+| 外部 VPN 连接 | 并行检查 UDP 和 TCP 回环，优先复用通过验证的现有路径。无有效回环时，尝试 Bonjour 公布的本机地址和端口。自动流程不会启动或切换 VPN。 |
 | 四档提示词 | 可在应用里预览、修改、保存。会话使用 Windows 指令格式，移除了上游针对特定应用和回复方式的长篇附加规则。 |
 | 边缘点击 | 取消画面顶部 5.5% 和底部 5% 的固定限制，仍检查坐标、设备状态和画面时效。 |
 | 操作按钮 | 绑定「启动 Skydive」。已有会话时尽量留在当前应用，暂停时不会自动恢复。新会话仍需打开应用确认共享。 |
@@ -69,7 +77,7 @@
 在 Apple 芯片 Mac 上安装 Xcode 27 和 iOS 27 SDK，准备 Git、Python 3、XcodeGen、ripgrep、Rustup 和 Cargo。克隆仓库后执行以下命令。
 
 ```sh
-git clone https://github.com/f1owerain/iPhone-skydive.git
+git clone --branch v0.30.0-121 --depth 1 https://github.com/f1owerain/iPhone-skydive.git
 cd iPhone-skydive
 python3 Scripts/codex-preflight.py
 bash Scripts/test-route-compatibility.sh

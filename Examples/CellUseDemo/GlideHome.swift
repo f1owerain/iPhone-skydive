@@ -57,15 +57,13 @@ struct GlideHome: View {
     @AppStorage("glide.sawSharingGuide") private var sawGuide = false
     @AppStorage("glide.connectedOnce") private var returning = false
     @State private var reconnect: Task<Void,Never>?
-    @State private var cellularStep: CellularStartup?
-    @State private var cellularMessage = ""
     @AppStorage(PhoneSetupRecovery.key) private var recovery = PhoneSetupRecovery.none
     private var hasPhone: Bool { returning || model.phoneReady }
     private var canStart: Bool { recovery == .none && hasPhone }
     private var resumingSetup: Bool {
         recovery != .none && account.signedIn && !account.busy && !account.checkingAccess &&
         !needsInitialCheck && !account.skydiveAccessDenied && !account.needsAccessDecision &&
-        !live.active && reconnect == nil && cellularStep == nil && !showVPNWarning
+        !live.active && reconnect == nil && !showVPNWarning
     }
     @State private var showAccessConfirmation = false
     @State private var login: Task<Void,Never>?
@@ -123,7 +121,7 @@ struct GlideHome: View {
     private var offerSessionTest: Bool {
         guard hasPhone, account.signedIn, !account.busy, !account.checkingAccess,
               !needsInitialCheck, !account.skydiveAccessDenied, !account.needsAccessDecision,
-              !account.requiresAccessRecheck, !showVPNWarning, cellularStep == nil,
+              !account.requiresAccessRecheck, !showVPNWarning,
               !live.active, reconnect == nil, !setup else { return false }
         if recovery != .none { return recovery == .verification }
         return problem.isEmpty ? !live.message.isEmpty : restoreFailed
@@ -226,7 +224,7 @@ struct GlideHome: View {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
         SupportTrace.log(.app,"前台收到操作按钮或快捷指令请求",.info,
             [.active:live.active ? 1 : 0,.pending:reconnect != nil ? 1 : 0,.confirmed:shortcutConsent ? 1 : 0])
-        guard cellularStep == nil, !live.active, reconnect == nil, !account.busy, !setup, !localTest,
+        guard !live.active, reconnect == nil, !account.busy, !setup, !localTest,
               !share, !explainNotifications, !resumeAfterNotifications, !inbox.presented, page == nil else { return }
         account.restoreIfNeeded()
         guard !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
@@ -279,77 +277,8 @@ struct GlideHome: View {
         else { startSession() }
     }
 
-    private func cancelCellularStartup() {
-        reconnect?.cancel()
-        cellularStep = nil
-        problem = "如果已离线，请关闭飞行模式或重新开启蜂窝数据。"
-        if reconnect == nil && !model.closing && !live.active && (model.hasSession || model.discoveryActive) {
-            reconnect = Task { @MainActor in
-                defer { reconnect = nil }
-                await model.stop()
-            }
-        }
-    }
-
-    private func continueCellularStartup() {
-        guard let step = cellularStep, reconnect == nil, phase == .active, !live.active else { return }
-        cellularMessage = ""
-        reconnect = Task { @MainActor in
-            defer { reconnect = nil }
-            let path = await CellularStartup.Path.sample()
-            guard !Task.isCancelled, cellularStep == step else {
-                if !model.closing && !live.active { await model.stop() }
-                return
-            }
-            guard phase == .active else { return }
-            guard step.accepts(path) else {
-                cellularMessage = step == .pause
-                    ? "保持飞行模式开启并关闭无线局域网，或关闭蜂窝数据，然后重试。"
-                    : "重新联网后，请再次轻点“开始共享”。"
-                return
-            }
-            guard account.signedIn, !account.checkingAccess, !account.busy,
-                  !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck,
-                  !model.backgrounded, !live.active else {
-                cellularStep = nil
-                problem = "如果已离线，请关闭飞行模式或重新开启蜂窝数据。"
-                if !model.closing && !live.active { await model.stop() }
-                return
-            }
-
-            if step == .resume {
-                cellularStep = nil
-                guard model.readyToStream, model.localConnection.status == .connected else {
-                    restoreFailed = true
-                    problem = "手机控制已中断。轻点“开始共享”重新连接。"
-                    if !model.closing { await model.stop() }
-                    return
-                }
-                if path == .cellular { model.allowCellularRestart() }
-                model.checkVPNReachability()
-                let meter = Task { await account.usage() }
-                live.start(model,account,meter:meter,tappedAt:ProcessInfo.processInfo.systemUptime)
-                return
-            }
-
-            // Restore only the previously approved local route. Never prompt
-            // for a different VPN or launch voice during the offline step.
-            do {
-                guard model.localConnection.status == .connected else { throw GlideReconnectError.tunnel }
-                try await model.restorePhone()
-                guard !Task.isCancelled, phase == .active, !model.backgrounded,
-                      cellularStep == .pause, model.readyToStream else { throw CancellationError() }
-                cellularStep = .resume
-            } catch {
-                cellularStep = nil
-                problem = "关闭飞行模式或重新开启蜂窝数据，连接无线局域网后重试。"
-                if !model.closing && !live.active { await model.stop() }
-            }
-        }
-    }
-
     private func startSession(checkNotifications: Bool = true) {
-        guard cellularStep == nil, canStart else { return }
+        guard canStart else { return }
         SupportTrace.log(.session,"进入会话准备",.info,[.active:live.active ? 1 : 0,.pending:reconnect != nil ? 1 : 0])
         if !sawGuide {
             sharingGuide = true
@@ -372,6 +301,7 @@ struct GlideHome: View {
             let tap = ProcessInfo.processInfo.systemUptime
             do {
                 guard !Task.isCancelled else { return }
+                async let interfaces = CellularStartup.Path.sample()
                 let meter = Task { await account.usage() }
                 do {
                     if try await !model.resumeCellularLink() {
@@ -386,6 +316,7 @@ struct GlideHome: View {
                     } else { SupportTrace.failure(.link,"恢复手机被中断",error) }
                     meter.cancel(); throw error
                 }
+                await model.allowCellularRestart(on: interfaces)
                 SupportTrace.log(.link,"手机就绪检查返回",.info,[.elapsedMs:SupportTrace.since(tap),
                     .ready:model.readyToStream ? 1 : 0,.background:model.backgrounded ? 1 : 0])
                 guard !Task.isCancelled, phase == .active, !model.backgrounded,
@@ -399,19 +330,6 @@ struct GlideHome: View {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 defer { restoreFailed = !problem.isEmpty && !Task.isCancelled }
                 if let issue = error as? DiscoveryIssue {
-                    if issue == .verificationFailed,
-                       let id = UserDefaults.standard.string(forKey:"glide.lastPhone"),
-                       CellularStartup.eligible(await model.verification(for:id)?.1),
-                       await CellularStartup.Path.sample() == .cellular,
-                       !Task.isCancelled, phase == .active, !model.backgrounded,
-                       !model.localConnection.usingExistingRoute,
-                       model.localConnection.status == .connected, !live.active {
-                        cellularMessage = ""
-                        cellularStep = .pause
-                        return
-                    }
-                    // Only persist a failure after ruling out cellular recovery.
-                    guard !Task.isCancelled else { return }
                     if let step = PhoneSetupRecovery(issue:issue) { recovery = step }
                     else { problem = issue.guidance }
                     return
@@ -419,7 +337,7 @@ struct GlideHome: View {
                 switch error as? GlideReconnectError {
                 case .pairing, .choose: setup = true
                 case .tunnel: recovery = .vpn
-                case .network: problem = "请检查无线局域网和 Skydive 的“本地网络”权限，然后重试。"
+                case .network: problem = "请检查蜂窝数据或 Wi-Fi，以及 Skydive 的“本地网络”权限，然后重试。"
                 case .busy: problem = "手机控制正忙，请稍后重试。"
                 default:
                     switch model.lastFailure {
@@ -431,7 +349,7 @@ struct GlideHome: View {
                     case .developerModeDisabled: problem = "请在“设置 → 隐私与安全性”中打开“开发者模式”。"
                     case .secureConnectionFailed: recovery = .verification
                     case .deviceLocked: problem = "请解锁这台 iPhone 后重试。"
-                    default: problem = "Skydive 无法连接这台 iPhone。请检查无线局域网后重试。"
+                    default: problem = "Skydive 无法连接这台 iPhone。请在“设置 → 网络诊断”检查本机服务后重试。"
                     }
                 }
             }
@@ -751,30 +669,8 @@ struct GlideHome: View {
         .multilineTextAlignment(.center).foregroundStyle(ink).tint(blue)
         .background(LinearGradient(colors:[Color(red:0.88,green:0.94,blue:1),Color(red:0.98,green:0.99,blue:1)],startPoint:.top,endPoint:.bottom).ignoresSafeArea())
         .preferredColorScheme(.light)
-        .accessibilityHidden(cellularStep != nil)
-        .allowsHitTesting(cellularStep == nil)
-        .overlay {
-            if let cellularStep {
-                CellularStartupView(step:cellularStep, working:reconnect != nil, message:cellularMessage,
-                                    cancel:cancelCellularStartup, proceed:continueCellularStartup)
-                    .task(id:cellularStep) {
-                        // Do not hold a local screen session indefinitely if the
-                        // owner walks away before turning data back on.
-                        guard cellularStep == .resume else { return }
-                        do { try await Task.sleep(for:.seconds(90)) } catch { return }
-                        guard !Task.isCancelled, self.cellularStep == .resume else { return }
-                        cancelCellularStartup()
-                    }
-            }
-        }
         .onChange(of: phase) { _, next in
             if next != .active { model.endCellularRestart() }
-            if next == .background {
-                if cellularStep != nil { cancelCellularStartup() }
-            }
-        }
-        .onDisappear {
-            if cellularStep != nil { cancelCellularStartup() }
         }
         .sensoryFeedback(.impact(weight:.light,intensity:0.75),trigger:live.connected) { was, now in !was && now }
         .sensoryFeedback(.impact(weight:.medium,intensity:0.85),trigger:live.connected) { was, now in was && !now }
@@ -897,7 +793,7 @@ struct GlideHome: View {
         .alert("已提交问题标记",isPresented:$problemMarked) {
             Button("好",role:.cancel) {}
         } message: { Text("结束会话后，可在“设置 → 诊断日志”导出最近标记前后的记录。") }
-        .onChange(of:reconnect != nil || cellularStep != nil,initial:true) { _, busy in
+        .onChange(of:reconnect != nil,initial:true) { _, busy in
             SkydiveLaunch.shared.preparationChanged(busy)
         }
         .onChange(of:SkydiveLaunch.shared.pending,initial:true) { _,_ in handleShortcut() }

@@ -65,7 +65,7 @@ final class ProbeModel {
     }
 
     var vpnRecoveryHint: String {
-        "两次尝试均无法连接 ChatGPT。请检查代理节点和网络。手机控制通道单独检测，无需断开小火箭。"
+        "两次尝试均无法连接 ChatGPT。请检查代理节点和网络。手机控制通道单独检测，无需断开现有 VPN。"
     }
 
     func clearVPNWarning() {
@@ -85,11 +85,14 @@ final class ProbeModel {
     func selectControlRoute() async throws {
         try Task.checkCancellation()
         pathRetry?.cancel()
+        failedPhoneCheck = nil
         checkVPNReachability()
+        guard !applyingRoute else { throw TunnelError.operationInProgress }
+        try localConnection.useDeviceAddress(vpnPeer)
         let reflected = try await localConnection.probeExisting()
         try Task.checkCancellation()
         routeMode = .automatic(reflected: reflected)
-        SupportTrace.log(.vpn, reflected ? "本机回环通过" : "尝试本机 Bonjour 直连")
+        SupportTrace.log(.network, reflected ? "本机回环通过" : "尝试本机 Bonjour 直连")
     }
 
     private func watchControlPath() {
@@ -350,9 +353,11 @@ final class ProbeModel {
     }
 
     private(set) var routeMode: ConnectionRoute.Mode = .direct
-    var vpnPeer = "10.7.0.1"
+    private(set) var vpnPeer = TunnelConfiguration.validatedPeer(
+        UserDefaults.standard.string(forKey: "probe.vpnPeer") ?? "") ?? TunnelConfiguration.standard.deviceAddress
+    private(set) var failedPhoneCheck: (stage: PhoneCheck?, route: RouteDiagnostics.Snapshot)?
     private(set) var routeSnapshot = RouteDiagnostics.Snapshot(mode: .direct)
-    private(set) var routeMessage = "保持无线局域网开启，允许访问本地网络。"
+    private(set) var routeMessage = "请允许访问本地网络，并保持当前网络连接。"
     private(set) var applyingRoute = false
 
     struct TransportEvent: Encodable {
@@ -431,6 +436,9 @@ final class ProbeModel {
     }
 
     func prepare() async {
+        guard !applyingRoute else { return }
+        do { try localConnection.useDeviceAddress(vpnPeer) }
+        catch { message = "正在检查本机路径，请稍后重试。"; return }
         if initialized {
             if discoveryStoppedByUser || routeSnapshot.mode != routeMode {
                 // The old client captured the previous route, even if the vault is unchanged.
@@ -440,7 +448,6 @@ final class ProbeModel {
                 client = nil
             } else { return }
         }
-        vpnPeer = TunnelConfiguration.standard.deviceAddress
         await configureClient()
     }
 
@@ -455,7 +462,7 @@ final class ProbeModel {
         // isolates this attempt from late cleanup while reusing the same vault.
         guard let observer else { return }
         let next = mode ?? routeMode
-        let discoveryID = await observer.replaceDiscovery(mode: next)
+        let discoveryID = await observer.replaceDiscovery(mode: next, continuing: waitingForPhone)
         // Keep the idle client in sync even if Stop arrived during the actor hop.
         guard observer === routeDiagnostics else { return }
         let name = hostName ?? pairingHostName
@@ -516,24 +523,48 @@ final class ProbeModel {
         }
     }
 
-    func applyRoute() async {
-        guard !pairing, !connecting, !closing, !hasSession, !applyingRoute else { return }
-        guard (try? ConnectionRoute(mode: routeMode, peer: vpnPeer)) != nil else {
-            routeMessage = "输入小火箭中的设备 IP（Device IP），需为私有 IPv4 地址，可带 /32 后缀。"
-            return
-        }
+    var canEditPeer: Bool {
+        !pairing && !connecting && !closing && !hasSession && !applyingRoute &&
+            !waitingForPhone && !testing && !continuedWork.pending && !backgrounded
+    }
+
+    // Replace only our discovery client. Leave the VPN and the pairing vault alone.
+    func savePeer(_ input: String) async -> Bool {
+        guard canEditPeer, let address = TunnelConfiguration.validatedPeer(input),
+              !Task.isCancelled else { return false }
         applyingRoute = true
         defer { applyingRoute = false }
-        await availability.stop()
-        client = nil
+        pathRetry?.cancel()
+        do { try localConnection.useDeviceAddress(address) }
+        catch { return false }
+        if address == vpnPeer { return true }
+        vpnPeer = address
+        UserDefaults.standard.set(address, forKey: "probe.vpnPeer")
         initialized = false
-        discoveryStarts = 0
-        discoverySnapshots = 0
-        transportEvents = []
-        newRun()
-        UserDefaults.standard.set(routeMode.rawValue, forKey: "probe.routeMode")
-        UserDefaults.standard.set(vpnPeer, forKey: "probe.vpnPeer")
-        await configureClient()
+        client = nil
+        freshClient = nil
+        routeDiagnostics = nil
+        failedPhoneCheck = nil
+        routeMode = .direct
+        routeSnapshot = .init(mode: .direct)
+        await availability.stop()
+        return true
+    }
+
+    func captureConnectionFailure(for device: DeviceSummary, stage: PhoneCheck?) async {
+        guard let routeDiagnostics else { return }
+        let snapshot = await routeDiagnostics.snapshot(for: device.id.rawValue)
+        guard !Task.isCancelled, self.routeDiagnostics === routeDiagnostics else { return }
+        failedPhoneCheck = (stage, snapshot)
+        SupportTrace.log(.link, "本机服务检查结果", .warning, [
+            .advertisedAddresses: snapshot.advertisedCount,
+            .localAddresses: snapshot.localCount,
+            .alternateAddress: snapshot.alternate ? 1 : 0,
+            .ipv4Attempts: snapshot.ipv4Attempts,
+            .ipv6Attempts: snapshot.ipv6Attempts,
+            .distinctAddresses: snapshot.directAddresses,
+            .attempt: snapshot.verificationAttempts
+        ], tags: [snapshot.checkpoint])
     }
 
     func refreshRouteDiagnostics() async {
@@ -542,7 +573,9 @@ final class ProbeModel {
         // An older client may still finish a verification while a route changes.
         guard self.routeDiagnostics === routeDiagnostics else { return }
         routeSnapshot = snapshot
-        if snapshot.verificationSuccesses > 0 {
+        if let detail = snapshot.checkpoint.guidance {
+            routeMessage = detail
+        } else if snapshot.checkpoint == .verified {
             routeMessage = "已通过此路由验证配对。连接后可进行下一步测试。"
         } else if let event = snapshot.events.last, event.outcome == "failed" {
             routeMessage = "验证失败（\(event.code ?? "未知")），所处阶段为\(event.stage ?? "未知")。"
@@ -550,11 +583,11 @@ final class ProbeModel {
             switch snapshot.path {
             case .direct: routeMessage = "正在验证 Bonjour 发现的本机服务。"
             case .tunnel: routeMessage = "已检测到 VPN 路由。正在等待配对验证…"
-            case .localAddress: routeMessage = "这是接口地址。请输入小火箭中的设备 IP（Device IP），不要填隧道 IP（Tunnel IP）。"
+            case .localAddress: routeMessage = "这是接口地址。请输入 VPN 提供的设备 IP（Device IP），不要填隧道 IP（Tunnel IP）。"
             case .otherInterface: routeMessage = snapshot.mode == .direct
                 ? "发现的服务地址不属于本机，已停止直连。"
                 : "未找到经过验证的 VPN 回环，已保留当前连接。"
-            case .unavailable: routeMessage = "正在等待发现设备，请保持无线局域网和小火箭开启。"
+            case .unavailable: routeMessage = "正在等待发现设备，请保持当前网络连接。"
             }
         }
     }
@@ -745,6 +778,7 @@ final class ProbeModel {
             message = "正在等待发现设备。配对已保存，暂未找到可用连接。"
             return
         }
+        failedPhoneCheck = nil
         newRun()
         extendedRun = extended
         calculator.status = "manualSelectionMode"
@@ -993,7 +1027,9 @@ final class ProbeModel {
     @ObservationIgnored private var parkTimer: Task<Void,Never>?
     @ObservationIgnored private var parkPathSeen = false
     @ObservationIgnored private var parkMonitor: NWPathMonitor?
-    @ObservationIgnored private var cellularRoute: UInt64 = 0
+    @ObservationIgnored private var cellularRoute: ConnectionRoute.Mode?
+    @ObservationIgnored private var cellularSession: UUID?
+    @ObservationIgnored private var cellularValidation: (@Sendable () -> Bool)?
     @ObservationIgnored private var cellularPhone: String?
     // Close admission synchronously. A rapid Start must never see a ready
     // transport while its Swift executor is still draining on disconnect.
@@ -1564,22 +1600,44 @@ final class ProbeModel {
 
 }
 
-// Only sessions that needed an offline bootstrap qualify. Stop drops all
-// capture and input services. A new Start must reopen them and see a new frame.
+// A short restart window applies only to an authenticated, live cellular
+// session. Stop still tears down capture and input. A subsequent explicit
+// Start must reopen them and receive a new frame from the same phone.
 extension ProbeModel {
-    func allowCellularRestart() {
-        cellularGeneration = evidence.generation
-        cellularRoute = localConnection.manualStartGeneration
-        cellularPhone = UserDefaults.standard.string(forKey:"glide.lastPhone")
+    func allowCellularRestart(on path: CellularStartup.Path) async {
+        cellularGeneration = nil
+        cellularValidation = nil
+        guard path == .cellular, readyToStream, !closing, !backgrounded, !Task.isCancelled,
+              let phone = session?.device.id.rawValue, let id = session?.id.rawValue,
+              phone == UserDefaults.standard.string(forKey:"glide.lastPhone") else { return }
+        let generation = evidence.generation
+        let mode = routeMode
+        let validate: (@Sendable () -> Bool)?
+        if mode == .direct {
+            validate = await routeDiagnostics?.localValidator(for: phone)
+        } else {
+            guard localConnection.usingExistingRoute, localConnection.status == .connected else { return }
+            validate = localConnection.routeValidator()
+        }
+        guard !Task.isCancelled, generation == evidence.generation, mode == routeMode,
+              session?.id.rawValue == id, readyToStream, !closing, !backgrounded,
+              let validate, validate() else { return }
+        cellularGeneration = generation
+        cellularSession = id
+        cellularPhone = phone
+        cellularRoute = mode
+        cellularValidation = validate
     }
 
     private var canReuseCellularLink: Bool {
         cellularGeneration == evidence.generation && !closing && !backgrounded &&
-        UIApplication.shared.applicationState == .active &&
-        UIApplication.shared.isProtectedDataAvailable && localConnection.status == .connected &&
-        !localConnection.usingExistingRoute && cellularRoute == localConnection.manualStartGeneration &&
-        cellularPhone != nil && cellularPhone == UserDefaults.standard.string(forKey:"glide.lastPhone") &&
-        !evidence.ended && session != nil
+        UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable &&
+        cellularRoute == routeMode && cellularSession == session?.id.rawValue &&
+        cellularPhone != nil && cellularPhone == session?.device.id.rawValue &&
+        cellularPhone == UserDefaults.standard.string(forKey:"glide.lastPhone") &&
+        !evidence.ended && session != nil &&
+        (routeMode == .direct || (localConnection.status == .connected && localConnection.usingExistingRoute)) &&
+        cellularValidation?() == true
     }
 
     func parkCellularLink() -> Bool {

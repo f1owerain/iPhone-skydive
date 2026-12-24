@@ -10,7 +10,7 @@
     },
     "probePatch": {
       "path": "Patches/devicehub-media-diagnostics.patch",
-      "sha256": "41c876904e0d8ecddc0ea75004441afe7c15d15454a8ae02335f83d35f6a6aae",
+      "sha256": "1878fb1046d80481941061d730b2828fbfed0d32d70ee663c52682048d8c5d3d",
       "files": {
         "Packages/DeviceHubKit/Sources/DeviceHubMedia/DeviceHubMedia.swift": {
           "before": "af3f4f88be05ee72d52458fc3462a8b25dfd83205248576695743bc23dcf3ccc",
@@ -42,7 +42,7 @@
         },
         "Rust/DeviceHubFFI/src/protocol.rs": {
           "before": "5ab0378f73996a9dfccdb02cc7505fa121aba6f64ac35e847fe63801c844e46a",
-          "after": "fcb5273a99ae9afcb7247f199773f1b5c158b42215fcf29b0d8ddbfc72cbe977"
+          "after": "6d50483ba1fe89e2f249b0d9a0139f4dd61e7ca2da5e320d5e2371e155f97fcf"
         },
         "Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift": {
           "before": "c987f9febd80ce1a7e344fd2632323be609ddc6332e1497dcc9b47393eea11c1",
@@ -82,11 +82,19 @@
         },
         "Packages/DeviceHubKit/Sources/DeviceHubTransport/NativeSessionBoundary.swift": {
           "before": "bfd8283aedfbbf6aa770c6994c0b9819ea2e04ba57e28c6b662a4236c762fee8",
-          "after": "15a776e4b377a5c7281acbd466880bed0a36c467e6718f3892f05dfc04890f55"
+          "after": "3f2071e73bc6a32ee9d57c73634b976cf7a63ccab7e4cc867732d233632f924b"
         },
         "Packages/DeviceHubKit/Sources/DeviceHubPersistence/PairingIdentifiers.swift": {
           "before": "228ac01595fd1ad054b9d533d418b6f6a2d3c68ce7c462e7bc80c94fd9535e11",
           "after": "31f5af02e0891039fead30704d6b6c5404d9b69b1c4a00625e3dda39618b68d9"
+        },
+        "Packages/DeviceHubKit/Sources/DeviceHubTransport/FoundationBonjour.swift": {
+          "before": "e9f492c17f573420d5ae60a8400c7ae94bf293b69bf3787716d57fc6e9983c21",
+          "after": "e295206e0ea8c4299a4db72dbf1efd5dcd67557691a5dd3ff925803206ec246a"
+        },
+        "Packages/DeviceHubKit/Sources/DeviceHubTransport/DeviceHubClientLive.swift": {
+          "before": "955d87a881015f2258857ef72dc8eb32ad383d40423789ed7c4a5a6f4386ea92",
+          "after": "21b88cfd803a624fc87f8b2c4bcb78741b510007d11a230e730c144022163009"
         }
       }
     }

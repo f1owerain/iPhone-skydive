@@ -798,7 +798,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 } else if trace.answerTimedOut {
                     stop("ChatGPT 响应超时。配对已保存，轻点“开始共享”重试。", failure)
                 } else if ChatGPTReachability.isNetworkFailure(error) {
-                    stop("无法连接 ChatGPT。请检查网络和小火箭的当前连接后重试。", failure)
+                    stop("无法连接 ChatGPT。请检查网络和当前代理连接后重试。", failure)
                 } else { stop(error.localizedDescription, failure) }
             }
         }

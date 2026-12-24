@@ -101,6 +101,7 @@ enum ChatGPTReachability {
     // A response (including 401/403) demonstrates connectivity. Never send credentials.
     static func check() async -> Result {
         let config = URLSessionConfiguration.ephemeral
+        config.allowsCellularAccess = true
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpCookieStorage = nil

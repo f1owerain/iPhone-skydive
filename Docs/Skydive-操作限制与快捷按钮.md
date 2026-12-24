@@ -1,6 +1,7 @@
+<!-- Modified by f1owerain for iPhone-skydive. See CHANGELOG.md. -->
 # Skydive 提示词、手机操作与快捷按钮
 
-适用于中文小火箭版 0.30.0，内部版本 118 和 119。**推荐使用默认提示词**（第三档「手机操作说明」）。[下载未签名 IPA](https://github.com/f1owerain/iPhone-skydive/releases/latest) 后按[安装说明](Shadowrocket-安装说明.md)在本机签名。
+适用于中文小火箭版 0.30.0，内部版本 118 至 121。**推荐使用默认提示词**（第三档「手机操作说明」）。[构建所需版本的未签名 IPA](releasing.md) 后按[安装说明](Shadowrocket-安装说明.md)在本机签名。
 
 ## 在 iPhone 上选择提示词
 
@@ -29,7 +30,7 @@
 1. [SessionPrompt.swift](../Examples/CellUseDemo/SessionPrompt.swift) 根据选项生成会话参数，[GlideAccount.swift](../Examples/CellUseDemo/GlideAccount.swift) 在新会话开始时发给服务。四种模式都保留正常的会话协商、麦克风、屏幕和数据通道。第一档只是省去附加文字。
 2. 共享需要用户批准。模型可以根据实时画面认识 iPhone 界面，发来轻点、拖动、输入等指令。[GlideCommands.swift](../Examples/CellUseDemo/GlideCommands.swift) 把桌面动作换成手机动作，比如单击变成轻点、拖动变成滑动、Home 键变成回主屏幕。
 3. 假设模型看到的画面宽 720、高 1500，单击位置为横向 360、纵向 750。手机先算出水平和垂直方向都在 50% 的位置。[GlideScreenGeometry.swift](../Examples/CellUseDemo/GlideScreenGeometry.swift) 再按真机分辨率和方向换算出屏幕中心的实际触点。日志不保存这些坐标。
-4. [GlideLive.swift](../Examples/CellUseDemo/GlideLive.swift) 通过已配对的设备通道发送操作并观察新画面，再返回执行结果。119 版会尝试现有 VPN 回环或已认证的本机直连。只换提示词不会改变设备驱动，也不会让手机自动支持所有电脑按键。
+4. [GlideLive.swift](../Examples/CellUseDemo/GlideLive.swift) 通过已配对的设备通道发送操作并观察新画面，再返回执行结果。119 版起会尝试现有 VPN 回环或已认证的本机直连。只换提示词不会改变设备驱动，也不会让手机自动支持所有电脑按键。
 
 ## 点击没有反应时
 
@@ -68,7 +69,7 @@
 
 打开 iPhone 设置 → 操作按钮 → 快捷指令，选择 **启动 Skydive**。如果绑定的是系统的“打开 App”，或者自己创建的快捷指令里有“打开 Skydive 应用”这一步，系统会先打开界面，无法利用本版的后台判断。
 
-| 当前状态 | 118 和 119 版的处理 |
+| 当前状态 | 118 至 121 版的处理 |
 |---|---|
 | 已有正在运行的会话 | 不再主动打开 Skydive，不打断当前应用 |
 | 已暂停 | 不跳回应用，不自动恢复录音或共享。需要继续时回到 Skydive 手动恢复 |

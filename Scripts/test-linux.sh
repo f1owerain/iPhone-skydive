@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
@@ -11,7 +12,10 @@ swiftc -frontend -parse Examples/CellUseDemo/*.swift
 
 # NTFS mounts may not preserve POSIX mode bits. Upstream's integrity check
 # includes those bits, so materialize its dependency on the Linux filesystem.
-CACHE="$HOME/.cache/phone-probe-native"
+# Separate snapshots when the verified patch changes. Preserve older trees
+# and any local modifications rather than resetting an existing checkout.
+PATCH_ID=$(python3 -c 'import json; print(json.load(open("dependencies.json"))["deviceHub"]["probePatch"]["sha256"][:16])')
+CACHE="$HOME/.cache/phone-probe-native-$PATCH_ID"
 mkdir -p "$CACHE/Scripts" "$CACHE/Patches"
 cp Scripts/bootstrap.py "$CACHE/Scripts/bootstrap.py"
 cp dependencies.json "$CACHE/dependencies.json"

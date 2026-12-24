@@ -1,3 +1,4 @@
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import difflib
 import hashlib
 import json
@@ -921,6 +922,246 @@ change(transport + 'NativeSessionBoundary.swift', [
         "pair_setup_received",
         "pair_setup_identity",
         "pair_setup_saving",'''),
+])
+# One unreachable on-device address must not occupy the whole discovery
+# window. Do not shorten authentication, pairing, control or screenshot I/O.
+change('Rust/DeviceHubFFI/src/protocol.rs', [
+    ('''    let stream = stage(
+        CONNECT_TIMEOUT,
+        PublicFailure::new(
+            "remote_pairing_connect_failed",''',
+     '''    let stream = stage(
+        remote_connect_timeout(&operation.mode),
+        PublicFailure::new(
+            "remote_pairing_connect_failed",'''),
+    ('fn should_promote_provisional_record(',
+     '''fn remote_connect_timeout(mode: &RemoteMode) -> Duration {
+    // Discovery normally has five seconds, including a fresh Bonjour retry.
+    if matches!(mode, RemoteMode::PairVerify) {
+        Duration::from_secs(2)
+    } else {
+        CONNECT_TIMEOUT
+    }
+}
+
+fn should_promote_provisional_record('''),
+    ('    fn pair_verify_discovery_completes_without_entering_the_tunnel_path() {',
+     '''    fn only_candidate_tcp_connect_uses_the_short_discovery_budget() {
+        assert_eq!(remote_connect_timeout(&RemoteMode::PairVerify), Duration::from_secs(2));
+        for mode in [RemoteMode::ScreenshotProbe, RemoteMode::Screenshot, RemoteMode::ControlStream] {
+            assert_eq!(remote_connect_timeout(&mode), CONNECT_TIMEOUT);
+        }
+    }
+
+    #[test]
+    fn pair_verify_discovery_completes_without_entering_the_tunnel_path() {'''),
+])
+
+# Diagnostic categories describe transport only. The native identity checks,
+# authentication tags and all terminal protocol errors are kept intact.
+change('Rust/DeviceHubFFI/src/protocol.rs', [
+    ('''    match tokio::time::timeout(PAIR_VERIFY_TIMEOUT, client.attempt_pair_verify()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => return Err(pair_verify_failure(error)),''', '''    // Discovery can encounter a listening socket that never replies to
+    // the initial handshake. Don't consume the entire reconnect window.
+    let hello_timeout = match &operation.mode {
+        RemoteMode::PairVerify => Duration::from_secs(2),
+        _ => PAIR_VERIFY_TIMEOUT,
+    };
+    match tokio::time::timeout(hello_timeout, client.attempt_pair_verify()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => return Err(pair_hello_failure(error)),'''),
+    ('''                "pair_verify_timeout",
+                true,
+                "The authenticated Pair Verify exchange timed out.",
+            ));
+        }
+    }
+    match tokio::time::timeout(''', '''                "pair_hello_timeout",
+                true,
+                "The initial handshake timed out.",
+            ));
+        }
+    }
+    match tokio::time::timeout('''),
+    ('fn pair_verify_failure(error: IdeviceError) -> PublicFailure {', '''fn pair_hello_failure(error: IdeviceError) -> PublicFailure {
+    let stage = match error {
+        IdeviceError::Socket(error) => match error.kind() {
+            std::io::ErrorKind::ConnectionReset => "pair_hello_reset",
+            std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe => "pair_hello_closed",
+            std::io::ErrorKind::TimedOut => "pair_hello_timeout",
+            _ => "pair_hello_transport",
+        },
+        IdeviceError::Timeout => "pair_hello_timeout",
+        other => return pair_verify_failure(other),
+    };
+    PublicFailure::new("pair_verify_failed", stage, true, "The initial handshake was interrupted.")
+}
+
+fn pair_verify_failure(error: IdeviceError) -> PublicFailure {'''),
+    ('    fn pair_verify_failures_preserve_secret_safe_protocol_checkpoints() {', '''    fn hello_errors_preserve_authentication_and_distinguish_transport() {
+        use idevice::remote_pairing::errors::RemotePairingError;
+        use std::io::ErrorKind;
+        for (kind, expected) in [(ErrorKind::ConnectionReset, "pair_hello_reset"),
+                                 (ErrorKind::UnexpectedEof, "pair_hello_closed"),
+                                 (ErrorKind::BrokenPipe, "pair_hello_closed"),
+                                 (ErrorKind::TimedOut, "pair_hello_timeout"),
+                                 (ErrorKind::Other, "pair_hello_transport")] {
+            let fail = pair_hello_failure(IdeviceError::Socket(kind.into()));
+            assert!(fail.retryable);
+            assert_eq!(fail.stage, expected);
+        }
+        let denied = pair_hello_failure(IdeviceError::RemotePairing(RemotePairingError::PairVerifyFailed));
+        assert!(!denied.retryable);
+        assert_eq!(denied.stage, "pair_verify_peer_rejection");
+    }
+
+    #[test]
+    fn pair_verify_failures_preserve_secret_safe_protocol_checkpoints() {'''),
+])
+change(transport + 'NativeSessionBoundary.swift', [
+    ('        "pair_verify_transport",', '''        "pair_verify_transport",
+        "pair_hello_closed",
+        "pair_hello_reset",
+        "pair_hello_timeout",
+        "pair_hello_transport",'''),
+])
+
+# In addition to ordinary Bonjour, request service names registered locally.
+# The Foundation resolver and the original authenticated transport own all I/O
+# to the peer. Never infer a hostname, port, address or pairing record.
+change(transport + 'FoundationBonjour.swift', [
+    ('import Darwin\nimport Foundation', '''import Darwin
+import Foundation
+
+#if canImport(dnssd)
+import dnssd
+
+// Look only in the local mDNSResponder registry. Some cellular-only paths
+// have no multicast-capable LAN. A name is not an endpoint or an identity:
+// NetService must still resolve the current TXT, port and numeric addresses.
+private final class LocalPairingNames {
+    private var names: Set<String> = []
+
+    // The descriptor, callback context and Set stay on this worker. No callback
+    // can escape DNSServiceProcessResult or race with reference deallocation.
+    @concurrent static func read() async -> [String] {
+        let state = LocalPairingNames()
+        var ref: DNSServiceRef?
+        let localOnly = UInt32.max  // kDNSServiceInterfaceIndexLocalOnly
+        let code = DNSServiceBrowse(&ref, 0, localOnly, "_remotepairing._tcp", "local.",
+            { _, flags, _, error, name, _, _, raw in
+                guard error == 0, let name, let raw,
+                      let value = String(validatingCString: name), UUID(uuidString: value) != nil else { return }
+                let owner = Unmanaged<LocalPairingNames>.fromOpaque(raw).takeUnretainedValue()
+                if flags & UInt32(kDNSServiceFlagsAdd) == 0 {
+                    owner.names.remove(value)
+                } else if owner.names.count < 16 {
+                    owner.names.insert(value)
+                }
+            }, Unmanaged.passUnretained(state).toOpaque())
+        guard code == 0, let ref else { return [] }
+        defer { DNSServiceRefDeallocate(ref); withExtendedLifetime(state) {} }
+        let fd = DNSServiceRefSockFD(ref)
+        guard fd >= 0 else { return [] }
+        var input = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let end = ContinuousClock.now.advanced(by: .milliseconds(460))
+        for _ in 0..<24 {
+            if Task.isCancelled || ContinuousClock.now >= end { break }
+            let count = poll(&input, 1, 25)
+            if count == 0 { continue }
+            guard count > 0, input.revents & Int16(POLLIN) != 0,
+                  DNSServiceProcessResult(ref) == 0 else { return [] }
+        }
+        return Task.isCancelled ? [] : state.names.sorted()
+    }
+}
+#endif
+'''),
+    ('    private let bridge = FoundationBonjourBrowserDelegateBridge()',
+     '''    private let bridge = FoundationBonjourBrowserDelegateBridge()
+    private var localLookup: Task<Void, Never>?'''),
+    ('        try bridge.start(handler: handler)', '''        try bridge.start(handler: handler)
+        #if canImport(dnssd)
+        localLookup?.cancel()
+        localLookup = Task { @MainActor [weak self] in
+            let names = await LocalPairingNames.read()
+            guard !Task.isCancelled else { return }
+            self?.bridge.resolveLocalNames(names)
+        }
+        #endif'''),
+    ('''    func stop() {
+        bridge.stop()
+    }
+}
+
+/// Run-loop-confined delegate bridge for `NetServiceBrowser`''',
+     '''    func stop() {
+        localLookup?.cancel()
+        localLookup = nil
+        bridge.stop()
+    }
+}
+
+/// Run-loop-confined delegate bridge for `NetServiceBrowser`'''),
+    ('''        services[ObjectIdentifier(service)] = service
+        service.delegate = self''',
+     '''        resolve(service)
+    }
+
+    func resolveLocalNames(_ names: [String]) {
+        guard browser != nil else { return }
+        for name in names {
+            guard !services.values.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+                continue
+            }
+            resolve(NetService(domain: "local.", type: ValidatedRemotePairingService.serviceType, name: name))
+        }
+    }
+
+    private func resolve(_ service: NetService) {
+        services[ObjectIdentifier(service)] = service
+        service.delegate = self'''),
+    ('''        services.removeValue(forKey: ObjectIdentifier(service))
+        service.delegate = nil
+        service.stop()
+        handler?(.removed(serviceName: service.name))''',
+     '''        // Retire a supplementary resolver too. Its late result must not
+        // resurrect an announcement withdrawn by the system browser.
+        let removed = services.filter { $0.value.name.caseInsensitiveCompare(service.name) == .orderedSame }
+        for (key, entry) in removed {
+            services.removeValue(forKey: key)
+            entry.delegate = nil
+            entry.stop()
+        }
+        handler?(.removed(serviceName: service.name))'''),
+])
+
+# Retain the validated addresses from the same Bonjour record across the
+# Swift boundary. The native wire request still contains exactly one endpoint.
+change(transport + 'NativeSessionBoundary.swift', [
+    ('    public let endpoint: NativeResolvedEndpoint\n    public let identifier: UUID',
+     '''    public let endpoint: NativeResolvedEndpoint
+    public internal(set) var resolvedEndpoints: [NativeResolvedEndpoint]
+    public let identifier: UUID'''),
+    ('        self.endpoint = endpoint\n        self.identifier = identifier',
+     '''        self.endpoint = endpoint
+        self.resolvedEndpoints = [endpoint]
+        self.identifier = identifier'''),
+])
+change(transport + 'DeviceHubClientLive.swift', [
+    ('''    return try NativeRemoteService(
+        endpoint: endpoint,
+        identifier: identifier,
+        authTags: service.authTags
+    )''',
+     '''    var candidate = try NativeRemoteService(
+        endpoint: endpoint,
+        identifier: identifier,
+        authTags: service.authTags
+    )
+    candidate.resolvedEndpoints = service.resolvedEndpoints
+    return candidate'''),
 ])
 change(transport + 'PairingOperation.swift', [
     ('import Foundation', 'import Foundation\nimport Security'),

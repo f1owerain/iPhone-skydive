@@ -123,6 +123,7 @@ struct Frame {
     var publishSnapshot = true, rejectOnRestart = false, disconnectOnRestart = false
     var immediateResult: String?
     var verificationResult: (Int, String)?
+    func captureConnectionFailure(for device: DeviceSummary, stage: PhoneCheck?) async {}
     func verification(for id: String) async -> (Int, String)? { verificationResult }
     func restartPhoneDiscovery(mode: Route? = nil) async throws {
         if let mode { routeMode = mode }
@@ -176,6 +177,26 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
         precondition(direct.readyToStream && direct.connects == 1 && direct.localConnection.calls == 0)
         precondition(direct.localConnection.status == .disconnected && !direct.waitingForPhone)
         ContinuousClock.tick = nil
+        // A direct check may finish before the first poll, including when a
+        // stale device snapshot still says reachable.
+        for status in ["rejected", "failed", "exhausted", "unavailable", "unreachable", "timeout", "transport"] {
+            let early = ProbeModel()
+            early.routeMode = .direct
+            early.discoveryActive = true
+            early.localConnection.status = .disconnected
+            early.verificationResult = (2,status)
+            early.immediateResult = "succeeded"
+            let retry = ["unreachable","timeout","transport"].contains(status)
+            do {
+                try await early.waitForPhone(early.devices[0])
+                precondition(retry && early.restarts == 1 && early.connects == 1)
+            } catch let problem as DiscoveryIssue {
+                precondition(!retry && early.restarts == 0 && early.connects == 0)
+                precondition(problem == (status == "rejected" ? .verificationRejected : .verificationFailed))
+            }
+            precondition(early.localConnection.calls == 0 && early.localConnection.renewals == 0)
+        }
+        print("Direct verification before poll one, retryable transport and terminal failure checks passed")
         let stalled = ProbeModel()
         stalled.discoveryActive = true
         stalled.devices[0].reachability = .unavailable

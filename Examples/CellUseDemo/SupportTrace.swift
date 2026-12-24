@@ -1,3 +1,4 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import Foundation
 
 // Only explicitly opted-in, finite enums can supply diagnostic labels.
@@ -17,6 +18,8 @@ enum TraceLevel: String, Codable, Sendable {
 
 // Numeric values only. No coordinates, user/device IDs, message IDs, key presses or audio.
 enum TraceMetric: String, Sendable {
+    case ipv4Attempts, ipv6Attempts, distinctAddresses
+    case settingsOffered, rePairOffered, advertisedAddresses, localAddresses, alternateAddress
     case elapsedMs, queueMs, ageMs, limitMs, intervalMs, sinceInputMs, sinceCommandMs, repeats
     case pickupMs, serviceMs, command, batchCount, ordinal, count, attempt, http, networkError, audioError, errorCode
     case major, minor, patch, build, schema, lowPower, thermal, active, wasActive, protectedData

@@ -66,9 +66,9 @@ enum SetupJourney {
         }
     }
 
-    // A Wi-Fi path hint is neither a probe of the local tunnel nor proof of
+    // A system path hint is neither a probe of the local tunnel nor proof of
     // Bonjour visibility. It can trigger one discovery retry, never a VPN switch.
-    struct WiFiRecovery {
+    struct NetworkRecovery {
         enum Path: String, Sendable { case unknown, unavailable, available }
         var path: Path = .unknown
         private var waiting = false

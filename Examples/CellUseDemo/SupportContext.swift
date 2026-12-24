@@ -1,3 +1,4 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import Foundation
 import Network
 import PhoneProbeCore
@@ -25,6 +26,7 @@ extension PairingAttempt.Failure: TraceLabel {}
 extension PairingAttempt.Phase: TraceLabel {}
 extension PairingAttempt.CancellationSource: TraceLabel {}
 extension PhoneCheck: TraceLabel {}
+extension RouteDiagnostics.Checkpoint: TraceLabel {}
 extension PhoneSetup.Stage: TraceLabel {}
 extension DiscoveryIssue: TraceLabel {}
 extension GlideReconnectError: TraceLabel {}

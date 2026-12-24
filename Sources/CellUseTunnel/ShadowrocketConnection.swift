@@ -70,13 +70,23 @@ public final class ShadowrocketConnection {
     private let active: @MainActor () -> Bool
     private let open: @MainActor (URL) async -> Bool
     private var route: ExistingLocalRoute.Route?
+    public private(set) var deviceAddress = TunnelConfiguration.standard.deviceAddress
+
+    public func useDeviceAddress(_ input: String) throws {
+        guard let next = TunnelConfiguration.validatedPeer(input) else { throw TunnelError.invalidAddresses }
+        guard next != deviceAddress else { return }
+        guard !busy else { throw TunnelError.operationInProgress }
+        route = nil
+        deviceAddress = next
+    }
+
     private var busy = false
     private var cancelled = false
     // Only starts of the embedded provider count towards cellular recovery.
     public let manualStartGeneration: UInt64 = 0
     public var usingExistingRoute: Bool { route != nil }
     public var status: NEVPNStatus {
-        guard let route, ExistingLocalRoute.current() == route else { return .disconnected }
+        guard let route, ExistingLocalRoute.current(peer: deviceAddress) == route else { return .disconnected }
         return .connected
     }
 
@@ -93,9 +103,9 @@ public final class ShadowrocketConnection {
     private func verify() async throws -> Bool {
         try check()
         guard active() else { return false }
-        let candidate = await ExistingLocalRoute.verify()
+        let candidate = await ExistingLocalRoute.verify(peer: deviceAddress)
         try check()
-        guard active(), let candidate, ExistingLocalRoute.current() == candidate else { return false }
+        guard active(), let candidate, ExistingLocalRoute.current(peer: deviceAddress) == candidate else { return false }
         route = candidate
         return true
     }
@@ -118,15 +128,16 @@ public final class ShadowrocketConnection {
     // Pin a browser to the exact interface and address that returned our nonce.
     public func routeValidator() -> @Sendable () -> Bool {
         let verified = route
-        return { verified != nil && ExistingLocalRoute.current() == verified }
+        let address = deviceAddress
+        return { verified != nil && ExistingLocalRoute.current(peer: address) == verified }
     }
 
     public static var canOfferManualStart: Bool {
         (try? ExistingLocalRoute.activeTunnels().isEmpty) == true
     }
 
-    public static func inspectRoute() async -> LocalRouteProbe {
-        await ExistingLocalRoute.inspect().result
+    public static func inspectRoute(peer: String = TunnelConfiguration.standard.deviceAddress) async -> LocalRouteProbe {
+        await ExistingLocalRoute.inspect(peer: peer).result
     }
 
     /// Only a separate user-initiated action can open Shadowrocket.

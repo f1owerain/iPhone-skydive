@@ -7,7 +7,7 @@
 
 以下脚本供开发者在合适的环境中运行。
 
-- `bash Scripts/test-route-compatibility.sh` 检查直连、路由复用、授权、网络变化与重连。macOS 同时运行 Darwin 本机回环测试。
+- `bash Scripts/test-route-compatibility.sh` 检查 0 / 1 地址筛选、握手中断、直连、路由复用、授权、网络变化与重连。macOS 同时运行 Darwin 本机回环测试。
 
 - python3 Scripts/test-support.py 检查离线诊断分析。
 - python3 Scripts/test-bootstrap.py 检查原生依赖补丁。
@@ -15,6 +15,10 @@
 - bash Scripts/test-support-log.sh 检查本地日志的轮转、过期、筛选和导出。
 - bash Scripts/test-live.sh 检查输入、手势和回执。
 - bash Scripts/test-login.sh 使用模拟响应验证授权和会话处理。
+
+## 确认源码版本
+
+121 对应标签 `v0.30.0-121`。建议用全新目录构建。已有较早版本的原生依赖时，请保留该目录及本地改动，避免覆盖固定依赖。Linux 可执行 `bash Scripts/test-linux.sh` 和 `bash Scripts/test-cellular-restart.sh`。完整 iOS 应用仍需 Apple 芯片 Mac 和 Xcode。
 
 ## 使用 GitHub Actions
 

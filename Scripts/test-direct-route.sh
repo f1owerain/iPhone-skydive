@@ -11,6 +11,7 @@ sed '/^import PhoneProbeCore$/d; /^import DeviceHubTransport$/d' Runtime/Sources
 cat > "$tmp/Fixture.swift" <<'SWIFT'
 import Foundation
 
+#if !PINNED_BOUNDARY
 public struct NativeSessionFailure: Error, Equatable {
     let code: String
     let stage: String
@@ -31,14 +32,17 @@ struct NativeResolvedEndpoint: Equatable {
 }
 struct NativeRemoteService: Equatable {
     let endpoint: NativeResolvedEndpoint
+    var resolvedEndpoints: [NativeResolvedEndpoint]
     let identifier: UUID
     let authTags: [Data]
     init(endpoint: NativeResolvedEndpoint, identifier: UUID, authTags: [Data]) throws {
         self.endpoint = endpoint
+        self.resolvedEndpoints = [endpoint]
         self.identifier = identifier
         self.authTags = authTags
     }
 }
+#endif
 struct NativeRemoteSessionRequest: Equatable {
     struct Target: Equatable {
         struct ID: Equatable { let rawValue: String }
@@ -67,7 +71,7 @@ actor Recorder {
             verifyRemotePairing: { r in await recorder.add(r) })
         let endpoint = try NativeResolvedEndpoint(family: .ipv6,
             address: Data([0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,3]), scopeID: 8, port: 54821)
-        let service = try NativeRemoteService(endpoint: endpoint, identifier: UUID(), authTags: [Data([2,3,4])])
+        let service = try NativeRemoteService(endpoint: endpoint, identifier: UUID(), authTags: [Data([2,3,4,5,6,7])])
         let request = NativeRemoteSessionRequest(generation: UUID(), controller: UUID(),
             target: .init(deviceID: .init(rawValue: "local-test")), service: service)
         let direct = try ConnectionRoute(mode: .direct, peer: "")
@@ -82,6 +86,19 @@ actor Recorder {
             local: { _,_ in false })
         do { try await blocked.verifyRemotePairing(request); fatalError("nonlocal service") } catch {}
         do { _ = try await blocked.makeRemoteSession(request); fatalError("nonlocal session") } catch {}
+        // A service that no longer matches the phone after a path change
+        // must never receive a verification request, even if it was usable
+        // during an earlier discovery. No device or network is needed here.
+        let cellularLog = RouteDiagnostics(mode: .direct)
+        let cellular = RoutedNativeClient.wrap(base, route: direct, diagnostics: cellularLog,
+            local: { _,_ in false })
+        do { try await cellular.verifyRemotePairing(request); fatalError("no local endpoint") } catch {}
+        let missing = await cellularLog.snapshot(for: request.target.deviceID.rawValue)
+        precondition(missing.checkpoint == .noLocalEndpoint)
+        precondition(missing.localCount == 0 && missing.advertisedCount == 1)
+        precondition(missing.verificationAttempts == 0 && missing.directAddresses == 0)
+        let afterMissing = await recorder.calls
+        precondition(afterMissing == captured)
         let reflected = try ConnectionRoute(mode: .skyPhone, peer: "10.7.0.1")
         let next = await diagnostics.replaceDiscovery(mode: .skyPhone)
         do { try await trusted.verifyRemotePairing(request); fatalError("retired discovery") } catch {}
@@ -107,11 +124,202 @@ actor Recorder {
         precondition(terminal)
         let final = await recorder.calls
         precondition(final.count == 4)
+        // A sorted Bonjour record can contain non-local IPv4 followed by
+        // the correct scoped IPv6. Verify and open only the latter.
+        let ipv4 = try NativeResolvedEndpoint(family:.ipv4, address:Data([10,1,2,3]),
+                                               scopeID:0, port:endpoint.port)
+        func merged(_ list:[NativeResolvedEndpoint], tags:[Data]? = nil) throws -> NativeRemoteSessionRequest {
+            var candidate = try NativeRemoteService(endpoint:list[0], identifier:service.identifier,
+                                                    authTags:tags ?? service.authTags)
+            candidate.resolvedEndpoints = list
+            return .init(generation:request.generation, controller:request.controller,
+                         target:request.target, service:candidate)
+        }
+        let many = try merged([ipv4,endpoint])
+        #if PINNED_BOUNDARY
+        let name = service.identifier.uuidString
+        let txt = try RemotePairingTXTCodec.encode([
+            .init(key:.identifier,value:name),
+            .init(key:.authTag,value:service.authTags[0].base64EncodedString()),
+            .init(key:.flags,value:"0"),.init(key:.version,value:"26"),.init(key:.minimumVersion,value:"8")
+        ])
+        let announced = try ValidatedRemotePairingService(serviceName:name, hostName:"test.local.",
+            port:Int(endpoint.port), resolvedEndpoints:[endpoint,ipv4,endpoint], txtRecord:txt)
+        let retained = try nativeService(announced)
+        precondition(retained == many.service)
+        print("Pinned DeviceHub TXT, address sorting, deduplication, service conversion and native failure allowlists active")
+        #endif
+        let routeLog = RouteDiagnostics(mode:.direct)
+        let scoped = RoutedNativeClient.wrap(base, route:direct, diagnostics:routeLog,
+                                              local:{ $0 == endpoint.address && $1 == 8 })
+        do { _ = try await scoped.makeRemoteSession(many); fatalError("unverified address") } catch {}
+        try await scoped.verifyRemotePairing(many)
+        _ = try await scoped.makeRemoteSession(many)
+        let checked = await recorder.calls
+        precondition(checked.count == 6 && Array(checked.suffix(2)) == [request,request])
+        let selected = await routeLog.snapshot()
+        precondition(selected.localCount == 1 && selected.advertisedCount == 2)
+        precondition(selected.checkpoint == .sessionCreated)
+        await routeLog.record("verify","failed",failure:rejection,target:"other")
+        let chosen = await routeLog.snapshot(for:request.target.deviceID.rawValue)
+        let other = await routeLog.snapshot(for:"other")
+        let unknown = await routeLog.snapshot(for:"unseen")
+        precondition(chosen.checkpoint == .sessionCreated && other.checkpoint == .rejected)
+        precondition(chosen.verificationSuccesses == 1 && other.verificationSuccesses == 0)
+        precondition(other.verificationAttempts == 0 && other.directAddresses == 0)
+        precondition(unknown.checkpoint == .awaitingMatch && unknown.advertisedCount == 0)
+        let updated = try merged([ipv4,endpoint], tags:[Data([7,6,5,4,3,2])])
+        do { _ = try await scoped.makeRemoteSession(updated); fatalError("changed auth tag") } catch {}
+        let changed = await routeLog.snapshot()
+        precondition(changed.checkpoint == .endpointChanged)
+        let otherPort = try NativeResolvedEndpoint(family:.ipv6,address:endpoint.address,scopeID:8,port:53211)
+        let noLocal = try merged([ipv4,otherPort])
+        do { try await scoped.verifyRemotePairing(noLocal); fatalError("mismatched port") } catch {}
+        let ignored = await routeLog.snapshot()
+        precondition(ignored.checkpoint == .noLocalEndpoint && ignored.localCount == 0)
+        let safeCalls = await recorder.calls
+        precondition(safeCalls == checked)
+        // Only retryable I/O may advance to the next local address.
+        for (failure, reason, rotate) in [
+            (NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"pair_verify",retryable:true),
+                RouteDiagnostics.Checkpoint.connectFailed, true),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"pair_verify_timeout",retryable:true),
+                .timeout, true),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"pair_verify_transport",retryable:true),
+                .transport, true),
+            (NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"pair_verify",retryable:false),
+                .verifyFailed, false),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"pair_hello_closed",retryable:true), .helloClosed, true),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"pair_hello_reset",retryable:true), .helloReset, true),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"pair_hello_timeout",retryable:true), .helloTimeout, true),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"pair_hello_transport",retryable:true), .helloInterrupted, true),
+            (rejection, .rejected, false)
+        ] {
+            let calls = Recorder()
+            let mock = NativeSessionClient(capabilities:1, makePairingSession:base.makePairingSession,
+                makeRemoteSession:{ r in await calls.add(r); return 1 },
+                verifyRemotePairing:{ (r) async throws(NativeSessionFailure) in
+                    await calls.add(r)
+                    if r.service.endpoint == ipv4 { throw failure }
+                })
+            // One matching address that fails on the first exchange must
+            // preserve the precise failure and never create a session.
+            if failure.stage.hasPrefix("pair_hello_") {
+                let helloCalls = Recorder()
+                let helloLog = RouteDiagnostics(mode:.direct)
+                let interrupted = NativeSessionClient(capabilities:1,makePairingSession:base.makePairingSession,
+                    makeRemoteSession:{ r in await helloCalls.add(r); return 1 },
+                    verifyRemotePairing:{ (r) async throws(NativeSessionFailure) in
+                        await helloCalls.add(r)
+                        throw failure
+                    })
+                let hello = RoutedNativeClient.wrap(interrupted,route:direct,diagnostics:helloLog,
+                    local:{ address,_ in address == ipv4.address })
+                do { try await hello.verifyRemotePairing(many); fatalError("unverified handshake") }
+                catch { precondition(error == failure) }
+                let state = await helloLog.snapshot(for:request.target.deviceID.rawValue)
+                precondition(state.checkpoint == reason && state.localCount == 1 && state.advertisedCount == 2)
+                precondition(state.verificationAttempts == 1 && state.verificationSuccesses == 0)
+                do { _ = try await hello.makeRemoteSession(many); fatalError("handshake bypass") } catch {}
+                let attempts = await helloCalls.calls
+                precondition(attempts.count == 1)
+            }
+            let log = RouteDiagnostics(mode:.direct)
+            let first = RoutedNativeClient.wrap(mock,route:direct,diagnostics:log,local:{ _,_ in true })
+            if rotate {
+                try await first.verifyRemotePairing(many)
+                _ = try await first.makeRemoteSession(many)
+                let history = await calls.calls
+                precondition(history.map(\.service.endpoint) == [ipv4,endpoint,endpoint])
+                let snapshot = await log.snapshot()
+                precondition(snapshot.alternate && snapshot.verificationSuccesses == 1)
+                let json = String(decoding:try JSONEncoder().encode(snapshot),as:UTF8.self)
+                for secret in [service.identifier.uuidString,"local-test","54821","10.1.2.3",
+                               endpoint.address.base64EncodedString()] {
+                    precondition(!json.contains(secret))
+                }
+                precondition(snapshot.verificationAttempts == 2 && snapshot.directAddresses == 2)
+                precondition(snapshot.ipv4Attempts == 1 && snapshot.ipv6Attempts == 1)
+                let nextID = await log.replaceDiscovery(mode:.direct, continuing:true)
+                let retained = await log.snapshot(for:"local-test")
+                precondition(retained.directAddresses == 2 && retained.checkpoint == .awaitingMatch)
+                let fresh = RoutedNativeClient.wrap(mock,route:direct,diagnostics:log,
+                                                     discoveryID:nextID,local:{ _,_ in true })
+                do { _ = try await fresh.makeRemoteSession(many); fatalError("stale verification") } catch {}
+            } else {
+                do { try await first.verifyRemotePairing(many); fatalError("bypassed rejection") }
+                catch { precondition(error == failure) }
+                let initial = await log.snapshot()
+                precondition(initial.verificationAttempts == 1 && initial.checkpoint == reason)
+                do { _ = try await first.makeRemoteSession(many); fatalError("unverified session") } catch {}
+                let history = await calls.calls
+                precondition(history.map(\.service.endpoint) == [ipv4])
+            }
+        }
+        let extra = try (4...6).map { try NativeResolvedEndpoint(family:.ipv4,
+            address:Data([10,1,2,UInt8($0)]),scopeID:0,port:endpoint.port) }
+        let addresses = [ipv4,endpoint] + extra
+        let group = try merged(addresses)
+        for scenario in ["exhausted","fourth","rejection","stale"] {
+            let log = RouteDiagnostics(mode:.direct)
+            let calls = Recorder()
+            let reset = NativeSessionFailure(code:"pair_verify_failed",stage:"pair_hello_reset",retryable:true)
+            let mock = NativeSessionClient(capabilities:1,makePairingSession:base.makePairingSession,
+                makeRemoteSession:{ r in await calls.add(r); return 1 },
+                verifyRemotePairing:{ (r) async throws(NativeSessionFailure) in
+                    await calls.add(r)
+                    if scenario == "stale" { _ = await log.replaceDiscovery() }
+                    if scenario == "fourth", r.service.endpoint == addresses[3] { return }
+                    if scenario == "rejection", r.service.endpoint == endpoint { throw rejection }
+                    throw reset
+                })
+            let client = RoutedNativeClient.wrap(mock,route:direct,diagnostics:log,local:{ _,_ in true })
+            do { try await client.verifyRemotePairing(group); precondition(scenario == "fourth") }
+            catch { precondition(scenario != "fourth") }
+            let history = await calls.calls
+            let limit = scenario == "stale" ? 1 : scenario == "rejection" ? 2 : 4
+            precondition(history.map(\.service.endpoint) == Array(addresses.prefix(limit)))
+            let snapshot = await log.snapshot(for:"local-test")
+            if scenario == "fourth" {
+                _ = try await client.makeRemoteSession(group)
+                let opened = await calls.calls
+                precondition(opened.last?.service.endpoint == addresses[3])
+            } else {
+                if scenario == "exhausted" {
+                    let outcome = await log.verification(for:"local-test")
+                    precondition(outcome?.1 == "exhausted" && snapshot.checkpoint == .helloReset)
+                    precondition(snapshot.directAddresses == 4 && snapshot.ipv4Attempts == 3 && snapshot.ipv6Attempts == 1)
+                }
+                do { _ = try await client.makeRemoteSession(group); fatalError("stale or rejected") } catch {}
+            }
+        }
+        print("No local candidate (0/1) and four initial handshake failures stay distinct and cannot open a session")
+        print("Multiple Bonjour addresses, local filtering, same-port and identity pinning, bounded retry and privacy passed")
         precondition(!VPNRouteCheck.isOnThisDevice(Data([127,0,0,1]), scope:0))
         precondition(!VPNRouteCheck.isOnThisDevice(Data([0,0,0,0]), scope:0))
         print("Direct endpoint, scope, Bonjour port, authentication failure, stale browser and VPN destination passed")
     }
 }
 SWIFT
-swiftc -swift-version 6 -parse-as-library Runtime/Sources/PhoneProbeCore/ConnectionRoute.swift "$tmp/"*.swift -o "$tmp/test"
+# After bootstrap, also check the real TXT decoder, error allowlists, endpoint
+# validation and service conversion used by the pinned transport. The mock
+# client continues to own all I/O. A fresh CI checkout can run without it.
+transport=.build/devicehub/Packages/DeviceHubKit/Sources/DeviceHubTransport
+flags=(-swift-version 6)
+if [[ -f "$transport/NativeSessionBoundary.swift" ]]; then
+    flags+=(-D PINNED_BOUNDARY)
+    cp "$transport/RemotePairingTXT.swift" "$tmp/RemotePairingTXT.swift"
+    {
+        echo 'import Foundation'
+        sed -n -e '/^public enum NativeSessionContractError:/,/^}/p' \
+            -e '/^public struct NativeSessionFailure:/,/^}/p' \
+            -e '/^public enum NativeIPAddressFamily:/,/^}/p' \
+            -e '/^public struct NativeResolvedEndpoint:/,/^}/p' \
+            -e '/^public struct NativeRemoteService:/,/^}/p' "$transport/NativeSessionBoundary.swift"
+        echo 'extension NativeRemoteService: Equatable {}'
+        sed -n '/^private func nativeService(/,/^}/p' "$transport/DeviceHubClientLive.swift" |
+            sed 's/^private func nativeService/func nativeService/'
+    } > "$tmp/Boundary.swift"
+fi
+swiftc "${flags[@]}" -parse-as-library Runtime/Sources/PhoneProbeCore/ConnectionRoute.swift "$tmp/"*.swift -o "$tmp/test"
 "$tmp/test"

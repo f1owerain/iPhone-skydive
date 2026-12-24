@@ -1,4 +1,5 @@
 #!/bin/bash
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="$PWD/.build/cellular-restart-tests"
@@ -10,7 +11,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/main.swift" <<'SWIFT'
 import Foundation
-final class Fixture {
+enum CellularStartup { enum Path { case wifi, cellular, offline, unknown } }
+@MainActor final class Fixture {
     enum State { case active, inactive, connected, disconnected }
     var UIApplication = App()
     struct App {
@@ -21,9 +23,26 @@ final class Fixture {
     struct Evidence { var generation = UUID(); var ended = false }
     var evidence = Evidence()
     var cellularGeneration: UUID?
-    var cellularRoute = 0, manualStartGeneration = 0
+    enum Mode { case direct, skyPhone }
+    struct Session {
+        struct Device { struct ID { var rawValue = "saved" }; var id = ID() }
+        struct ID { var rawValue = UUID() }
+        var device = Device()
+        var id = ID()
+    }
+    var cellularRoute: Mode?
+    var routeMode = Mode.direct
+    var cellularSession: UUID?
+    var cellularValidation: (@Sendable () -> Bool)?
     var closing = false, backgrounded = false, usingExistingRoute = false
-    var session: Int? = 1
+    var session: Session? = Session()
+    var readyToStream = true, valid = true, authenticated = true
+    var routeDiagnostics: Fixture? { self }
+    func localValidator(for id: String) async -> (@Sendable () -> Bool)? {
+        guard authenticated else { return nil }
+        return routeValidator()
+    }
+    func routeValidator() -> @Sendable () -> Bool { { [valid] in valid } }
     var cellularPhone: String?
     var status = State.connected
     var localConnection: Self { self }
@@ -31,32 +50,56 @@ final class Fixture {
     var standard: Self { self }
     func string(forKey: String) -> String? { "saved" }
 SWIFT
-sed -n '/^    func allowCellularRestart()/,/^    func parkCellularLink()/p' Examples/CellUseDemo/ProbeModel.swift | sed '$d' >> "$tmp/main.swift"
+sed -n '/^    func allowCellularRestart(/,/^    func parkCellularLink()/p' Examples/CellUseDemo/ProbeModel.swift | sed '$d' >> "$tmp/main.swift"
 cat >> "$tmp/main.swift" <<'SWIFT'
-    static func verify() {
+    static func verify() async {
         let f = Fixture()
         precondition(!f.canReuseCellularLink)
-        f.allowCellularRestart()
+        for path in [CellularStartup.Path.wifi,.offline,.unknown] {
+            await f.allowCellularRestart(on:path)
+            precondition(!f.canReuseCellularLink)
+        }
+        f.status = .disconnected
+        f.authenticated = false
+        await f.allowCellularRestart(on:.cellular)
+        precondition(!f.canReuseCellularLink)
+        f.authenticated = true
+        await f.allowCellularRestart(on:.cellular)
         precondition(f.canReuseCellularLink)
-        let invalidations: [(inout Fixture) -> Void] = [
+        let invalidations: [(Fixture) -> Void] = [
             { $0.backgrounded = true }, { $0.closing = true },
             { $0.UIApplication.applicationState = .inactive },
             { $0.UIApplication.isProtectedDataAvailable = false },
-            { $0.status = .disconnected }, { $0.usingExistingRoute = true },
-            { $0.manualStartGeneration += 1 }, { $0.session = nil },
+            { $0.session = nil }, { $0.session = Session() },
+            { $0.cellularValidation = { false } },
             { $0.cellularPhone = "changed" }, { $0.evidence.ended = true },
-            { $0.evidence.generation = UUID() }
+            { $0.evidence.generation = UUID() },
+            { $0.routeMode = $0.routeMode == .direct ? .skyPhone : .direct }
         ]
-        for invalidate in invalidations {
-            var copy = Fixture()
-            copy.allowCellularRestart()
-            invalidate(&copy)
-            precondition(!copy.canReuseCellularLink)
+        for mode in [Mode.direct, .skyPhone] {
+            for invalidate in invalidations {
+                let copy = Fixture()
+                copy.routeMode = mode
+                copy.usingExistingRoute = mode == .skyPhone
+                await copy.allowCellularRestart(on:.cellular)
+                precondition(copy.canReuseCellularLink)
+                invalidate(copy)
+                precondition(!copy.canReuseCellularLink)
+            }
         }
-        print("PASS: eligibility, lifecycle, lock, route, phone and session invalidation")
+        f.routeMode = .skyPhone
+        f.status = .connected
+        await f.allowCellularRestart(on:.cellular)
+        precondition(!f.canReuseCellularLink)
+        f.usingExistingRoute = true
+        await f.allowCellularRestart(on:.cellular)
+        precondition(f.canReuseCellularLink)
+        f.status = .disconnected
+        precondition(!f.canReuseCellularLink)
+        print("PASS: authenticated cellular direct/VPN restart, lock, path, phone, generation and session invalidation")
     }
 }
-Fixture.verify()
+await Fixture.verify()
 SWIFT
 swiftc -swift-version 6 "$tmp/main.swift" -o "$tmp/check"
 "$tmp/check"

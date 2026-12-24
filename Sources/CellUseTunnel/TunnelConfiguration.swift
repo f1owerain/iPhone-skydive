@@ -19,6 +19,14 @@ public struct TunnelConfiguration: Equatable, Sendable {
         self.deviceAddress = deviceAddress
     }
 
+    /// Accept one private device peer, never a subnet or a host name.
+    public static func validatedPeer(_ raw: String) -> String? {
+        let input = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = input.hasSuffix("/32") ? String(input.dropLast(3)) : input
+        guard let bytes = octets(address), isPrivate(bytes) else { return nil }
+        return address
+    }
+
     var providerValues: [String: String] {
         ["cellUseTunnelVersion": "1", "interfaceAddress": interfaceAddress,
          "deviceAddress": deviceAddress]

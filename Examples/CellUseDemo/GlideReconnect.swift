@@ -18,9 +18,9 @@ enum DiscoveryIssue: String, Error {
         case .vpnDisconnected: "本地连接中断。请重试以重新连接 Skydive。"
         case .localNetworkDenied: "请在设置中为 Skydive 开启“本地网络”，再返回重试。"
         case .verificationRejected: "iPhone 拒绝了已保存的配对。请在开发者模式中重新配对。"
-        case .verificationFailed: "未能验证本机控制服务。请保持小火箭连接，解锁手机并查看“设置 → 网络诊断”。"
+        case .verificationFailed: "未能验证本机控制服务。请保持当前网络连接，解锁手机并查看“设置 → 网络诊断”。"
         case .browserStopped: "设备发现已停止。请保持 Skydive 打开并重试，以重新查找设备。"
-        case .noResponse: "配对的 iPhone 没有响应。请检查无线局域网和开发者模式后重试。如果已在开发者模式中移除 Skydive，请重新配对。"
+        case .noResponse: "配对的 iPhone 没有响应。请检查本地网络权限和开发者模式后重试。如果已在开发者模式中移除 Skydive，请重新配对。"
         }
     }
 }
@@ -36,7 +36,7 @@ enum PhoneCheck: String {
     var recovery: String {
         switch self {
         case .discovery, .connection:
-            "请保持小火箭连接，开启无线局域网和本地网络权限，在“设置 → 网络诊断”检查本机路由。"
+            "请保留当前 VPN，开启本地网络权限，在“设置 → 网络诊断”检查本机路由。"
         case .firstFrame, .freshFrame:
             "请解锁 iPhone 并保持 Skydive 打开。如果屏幕仍未更新，请重启 iPhone。"
         case .touch, .controls:
@@ -72,11 +72,11 @@ enum PreparationStep: UInt8 {
     var recovery: String {
         switch self {
         case .connecting:
-            "请保持无线局域网开启和 iPhone 解锁。在设置中允许 Skydive 访问本地网络后重试。"
+            "请保持网络连接和 iPhone 解锁。在设置中允许 Skydive 访问本地网络后重试。"
         case .checking, .identifiers:
-            "请保持 iPhone 解锁并打开无线局域网。确认开发者模式仍已开启后重试。"
+            "请保持 iPhone 解锁和网络畅通。确认开发者模式仍已开启后重试。"
         case .download:
-            "部分文件下载失败。请换用其他无线局域网或热点。"
+            "部分文件下载失败。请检查网络后重试，使用蜂窝数据可能产生流量费用。"
         case .verify:
             "文件验证失败，已停止安装。请更换网络或检查 Skydive 是否有更新。"
         case .signing:
@@ -140,9 +140,11 @@ enum PreparationStep: UInt8 {
         } else {
             throw GlideReconnectError.choose
         }
+        var lastStage: PhoneCheck?
         do {
-            try await waitForPhone(selected)
+            try await waitForPhone(selected, check: { lastStage = $0 })
         } catch {
+            if !Task.isCancelled { await captureConnectionFailure(for: selected, stage: lastStage) }
             if !closing && (hasSession || connecting) { await stop() }
             throw error
         }
@@ -172,7 +174,7 @@ enum PreparationStep: UInt8 {
             try Task.checkCancellation()
             if let latest, latest.0 > beforeRecovery {
                 if latest.1 == "rejected" { throw DiscoveryIssue.verificationRejected }
-                if latest.1 == "failed" { throw DiscoveryIssue.verificationFailed }
+                if latest.1 == "failed" || latest.1 == "exhausted" { throw DiscoveryIssue.verificationFailed }
             }
             guard let connected, !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
             let snapshot = discoverySnapshots
@@ -210,7 +212,10 @@ enum PreparationStep: UInt8 {
         let initialVerification = await verification(for: id)
         // A verified route recovery replaces the browser and clears its old results.
         // A fast result from that new browser must still be consumed on poll one.
-        var baseline = afterSnapshot == nil ? (initialVerification?.0 ?? 0) : 0
+        // A direct TCP refusal can be faster than the first UI poll. The current
+        // browser owns its results. A retired browser cannot publish into it.
+        let consumeCurrent = afterSnapshot != nil || routeMode == .direct
+        var baseline = consumeCurrent ? 0 : (initialVerification?.0 ?? 0)
         var restarted = afterSnapshot != nil
         var verifiedAttempt = false
         var verifying = initialVerification?.1 == "started"
@@ -258,7 +263,7 @@ enum PreparationStep: UInt8 {
             try Task.checkCancellation()
             if let (sequence,status) = latest, sequence > baseline {
                 if status == "rejected" { throw DiscoveryIssue.verificationRejected }
-                if status == "failed" { throw DiscoveryIssue.verificationFailed }
+                if status == "failed" || status == "exhausted" { throw DiscoveryIssue.verificationFailed }
                 baseline = sequence
             }
             guard canStart, !backgrounded, !closing, !hasSession, !connecting,
@@ -289,6 +294,9 @@ enum PreparationStep: UInt8 {
                 if let (sequence, status) = result, sequence > baseline {
                     baseline = sequence
                     verifying = status == "started"
+                    // A real in-flight direct verification can try multiple
+                    // local addresses within the same ten-second budget.
+                    if verifying, routeMode == .direct, !preparingImage { deadline = ordinaryDeadline }
                     if status == "rejected" { throw DiscoveryIssue.verificationRejected }
                     if status == "succeeded" {
                         verifiedAttempt = false
@@ -296,8 +304,8 @@ enum PreparationStep: UInt8 {
                         verifiedAfterRestart = true
                     } else if status == "unavailable" && routeMode == .skyPhone {
                         throw DiscoveryIssue.vpnDisconnected
-                    } else if status == "failed" || status == "unavailable" {
-                        // A native protocol or identity check failed closed.
+                    } else if status == "failed" || status == "unavailable" || status == "exhausted" {
+                        // Stop on protocol/identity failure or a spent address budget.
                         throw DiscoveryIssue.verificationFailed
                     } else if ["transport", "timeout", "unreachable"].contains(status) {
                         verifiedAttempt = true
@@ -330,7 +338,8 @@ enum PreparationStep: UInt8 {
                             deadline = min(ordinaryDeadline, max(deadline, ContinuousClock.now.advanced(by: .seconds(3))))
                             // Only an explicitly retryable native transport error can
                             // switch the candidate. Authenticate it in a fresh browser.
-                            try await restartPhoneDiscovery(mode: routeMode == .skyPhone ? .direct : nil)
+                            try await restartPhoneDiscovery(mode: routeMode == .skyPhone ? .direct :
+                                (renewals > 0 && localConnection.usingExistingRoute ? .skyPhone : nil))
                             continue
                         }
                     }
@@ -387,7 +396,7 @@ enum PreparationStep: UInt8 {
                 if !closing {
                     if let (sequence, result) = await verification(for: id), sequence > baseline {
                         if result == "rejected" { throw DiscoveryIssue.verificationRejected }
-                        if result == "failed" { throw DiscoveryIssue.verificationFailed }
+                        if result == "failed" || result == "exhausted" { throw DiscoveryIssue.verificationFailed }
                         baseline = sequence
                     }
                     try Task.checkCancellation()
@@ -418,7 +427,7 @@ enum PreparationStep: UInt8 {
         if !requested {
             if probe.denied { throw DiscoveryIssue.localNetworkDenied }
             if !canDiscoverPhone { throw DiscoveryIssue.vpnDisconnected }
-            if verifiedAttempt { throw DiscoveryIssue.verificationFailed }
+            if verifiedAttempt || verifying { throw DiscoveryIssue.verificationFailed }
             throw discoveryActive ? DiscoveryIssue.noResponse : DiscoveryIssue.browserStopped
         }
         throw GlideReconnectError.unavailable

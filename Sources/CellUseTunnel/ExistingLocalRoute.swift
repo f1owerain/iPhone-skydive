@@ -3,7 +3,7 @@
 import Darwin
 import Foundation
 
-/// Test only the standard virtual peer. Never inspect another provider's profile.
+/// Test only the selected virtual peer. Never inspect another provider's profile.
 /// An ordinary default VPN route is insufficient. Require the OS-selected VPN
 /// and a round trip to this process's own ephemeral port.
 /// This is a routing check only. Native pairing and peer verification still apply.
@@ -87,8 +87,9 @@ enum ExistingLocalRoute {
         return local.sin_addr.s_addr
     }
 
-    static func current() -> Route? {
-        let peer = inet_addr(TunnelConfiguration.standard.deviceAddress)
+    static func current(peer input: String = TunnelConfiguration.standard.deviceAddress) -> Route? {
+        guard let address = TunnelConfiguration.validatedPeer(input) else { return nil }
+        let peer = inet_addr(address)
         guard let source = selectedSource(for:peer), source != peer else { return nil }
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let head else { return nil }
@@ -101,6 +102,7 @@ enum ExistingLocalRoute {
             guard let addr = item.ifa_addr, addr.pointee.sa_family == AF_INET,
                   item.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
             let ip = addr.withMemoryRebound(to:sockaddr_in.self, capacity:1) { $0.pointee.sin_addr }
+            guard ip.s_addr != peer else { return nil }
             guard ip.s_addr == source else { continue }
             let index = if_nametoindex(item.ifa_name)
             guard index != 0, match == nil,
@@ -111,18 +113,20 @@ enum ExistingLocalRoute {
         return match
     }
 
-    static func verify() async -> Route? {
-        await inspect().route
+    static func verify(peer: String = TunnelConfiguration.standard.deviceAddress) async -> Route? {
+        await inspect(peer: peer).route
     }
 
-    static func inspect() async -> (route: Route?, result: LocalRouteProbe) {
-        guard !Task.isCancelled, let route = current() else { return (nil, .noPath) }
+    static func inspect(peer input: String = TunnelConfiguration.standard.deviceAddress) async -> (route: Route?, result: LocalRouteProbe) {
+        guard !Task.isCancelled, let address = TunnelConfiguration.validatedPeer(input),
+              let route = current(peer: address) else { return (nil, .noPath) }
+        let peer = inet_addr(address)
         // Use independent ephemeral ports. Finish on the first verified nonce and
         // cancel the slower probe. A TCP-only reflector no longer waits for UDP.
         let result = await withTaskGroup(of: LocalRouteProbe.self) { group in
-            group.addTask { await probeUDP(route) ? .udp : .noEcho }
+            group.addTask { await probeUDP(route, peer: peer) ? .udp : .noEcho }
             group.addTask {
-                await probeTCP(route, peer: inet_addr(TunnelConfiguration.standard.deviceAddress)) ? .tcp : .noEcho
+                await probeTCP(route, peer: peer) ? .tcp : .noEcho
             }
             for await answer in group where answer == .udp || answer == .tcp {
                 group.cancelAll()
@@ -130,7 +134,7 @@ enum ExistingLocalRoute {
             }
             return LocalRouteProbe.noEcho
         }
-        guard !Task.isCancelled, current() == route else { return (nil, .noPath) }
+        guard !Task.isCancelled, current(peer: address) == route else { return (nil, .noPath) }
         return (result == .noEcho ? nil : route, result)
     }
 
@@ -186,7 +190,7 @@ enum ExistingLocalRoute {
         return false
     }
 
-    private static func probeUDP(_ route: Route) async -> Bool {
+    private static func probeUDP(_ route: Route, peer: in_addr_t) async -> Bool {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
@@ -205,7 +209,7 @@ enum ExistingLocalRoute {
             }
         }
         guard prepared, endpoint.sin_port != 0 else { return false }
-        endpoint.sin_addr.s_addr = inet_addr(TunnelConfiguration.standard.deviceAddress)
+        endpoint.sin_addr.s_addr = peer
         let connected = withUnsafePointer(to:&endpoint) { ptr in
             ptr.withMemoryRebound(to:sockaddr.self,capacity:1) { Darwin.connect(fd,$0,size) }
         }

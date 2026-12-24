@@ -76,10 +76,11 @@ def check_project():
     require("ShadowrocketConnection(" in source("Examples/CellUseDemo/ProbeModel.swift"),
             "Unexpected route controller")
     route = source("Sources/CellUseTunnel/ShadowrocketConnection.swift")
-    require(route.count("shadowrocket://connect") == 1 and "ExistingLocalRoute.verify()" in route,
+    require(route.count("shadowrocket://connect") == 1 and "ExistingLocalRoute.verify(peer: deviceAddress)" in route,
             "Expected one fixed launch URL and verified local route")
     model = source("Examples/CellUseDemo/ProbeModel.swift")
-    require("localConnection.probeExisting()" in model and "localConnection.connect(" not in model,
+    require("localConnection.probeExisting()" in model and "localConnection.connect(" not in model and
+            "localConnection.useDeviceAddress(vpnPeer)" in model,
             "Automatic discovery must not launch a VPN")
     diagnostics = source("Examples/CellUseDemo/NetworkDiagnosticsView.swift")
     require(all(item in diagnostics for item in ("网络诊断", "ChatGPT", "Bonjour", "choice.confirm()",

@@ -1,4 +1,5 @@
 #!/bin/bash
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -33,10 +34,12 @@ precondition(handoff.leave(waitingForPeer:true) == .leftForApproval)
 precondition(handoff.resume(waitingForPeer:false, reachedPeer:false, expired:false) == .returnedEnded)
 precondition(!handoff.offerHelp)
 
+precondition(SetupJourney.reference(.secureConnectionFailed) == "LINK-01")
+precondition(SetupJourney.reference(.authenticationFailed) == "PAIR-02")
 precondition(SetupJourney.reference(.localNetworkDenied) == "NET-02")
 precondition(SetupJourney.reference(.pairingTimeout) != SetupJourney.reference(.secureConnectionFailed))
 
-var wifi = SetupJourney.WiFiRecovery()
+var wifi = SetupJourney.NetworkRecovery()
 precondition(!wifi.shouldRetry(failedDiscovery:true, canResume:true))
 wifi.path = .available
 precondition(!wifi.shouldRetry(failedDiscovery:true, canResume:true))

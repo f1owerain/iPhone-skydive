@@ -27,8 +27,8 @@ enum PhoneSetupRecovery: String {
     var guidance: String {
         switch self {
         case .none: ""
-        case .vpn: "请保持小火箭连接，打开无线局域网并允许本地网络访问。可前往“设置 → 网络诊断”查看两个通道。"
-        case .verification: "Skydive 找到了这台 iPhone，但无法验证连接。请保持手机解锁并打开无线局域网，使用已保存的配对重新连接。"
+        case .vpn: "请保留当前 VPN，允许访问本地网络。可前往“设置 → 网络诊断”查看两个通道。"
+        case .verification: "Skydive 找到了这台 iPhone，但无法验证连接。请保持手机解锁和网络畅通，使用已保存的配对重新连接。"
         case .pairAgain: "这台 iPhone 拒绝了已保存的配对。请在开发者模式中重新配对。"
         }
     }
@@ -62,8 +62,8 @@ struct PhoneSetup: View {
             switch self {
             case .checking: "正在检查本地网络…"
             case .visibleLocally: "本地网络已能发现 Skydive。请在“设置”中查看开发者模式。"
-            case .unavailable: "无法开始查找设备。请检查无线局域网和本地网络权限后重试。"
-            case .notVisible: "未找到 Skydive 的配对服务。请检查无线局域网和本地网络权限后重试。"
+            case .unavailable: "无法开始查找设备。请检查网络连接和本地网络权限后重试。"
+            case .notVisible: "未找到 Skydive 的配对服务。请检查网络连接和本地网络权限后重试。"
             case .denied: "本地网络访问受限。请打开 Skydive 的系统设置，开启“本地网络”，然后返回重试。"
             case .stopped: "已停止查找设备。如果仍看不到开发者模式，请重试。"
             }
@@ -74,7 +74,7 @@ struct PhoneSetup: View {
     @State private var helpExpanded = false
     @State private var returningFromNetworkSettings = false
     @State private var needsPairingRetry = false
-    @State private var wifi = SetupJourney.WiFiRecovery()
+    @State private var networkRecovery = SetupJourney.NetworkRecovery()
     @State private var handoff = SetupJourney.Handoff()
     @State private var nearbyHosts: NWBrowser?
     @State private var showModeHelp = false
@@ -149,7 +149,7 @@ struct PhoneSetup: View {
         case .welcome:
             if modeDisabled { return modeDetail }
             if recovery == .pairAgain { return recovery.guidance }
-            return returning ? "Skydive 将使用已保存的配对。请保持 iPhone 解锁并开启无线局域网。" : "Skydive 需要通过本地连接查看屏幕并代你轻点。何时向 OpenAI 共享画面由你决定。"
+            return returning ? "Skydive 将使用已保存的配对。请保持 iPhone 解锁和网络畅通。" : "Skydive 需要通过本地连接查看屏幕并代你轻点。何时向 OpenAI 共享画面由你决定。"
         case .reveal:
             return discoveryStatus == .denied ? "Skydive 需要此权限才能找到这台 iPhone。" : modeDetail
         case .preparingPairing: return nil
@@ -162,7 +162,7 @@ struct PhoneSetup: View {
         case .choose: return "只选择你手中这台 iPhone。"
         case .finding:
             if let phoneCheck { return phoneCheck.rawValue + "…请保持 Skydive 打开和 iPhone 解锁。" }
-            return preparingImage ? (preparationStep?.activity ?? "正在连接你的 iPhone") + "…请停留在此页面并保持 iPhone 解锁。" : "请保持无线局域网开启。Skydive 正在检查屏幕与触控。"
+            return preparingImage ? (preparationStep?.activity ?? "正在连接你的 iPhone") + "…请停留在此页面并保持 iPhone 解锁。" : "请保持手机解锁。Skydive 正在检查屏幕与触控。"
         case .ready: return "iPhone 已连接。只有启动实时会话后，才会向 OpenAI 共享屏幕。"
         case .failed: return issue
         }
@@ -310,8 +310,8 @@ struct PhoneSetup: View {
         .onChange(of:model.phoneReady) { _, ready in
             if stage == .ready && !ready && !tools { stage = .welcome }
         }
-        .task { await observeWiFi() }
-        .onChange(of: wifi.path) { _, _ in resumeDiscoveryIfNeeded() }
+        .task { await observeNetwork() }
+        .onChange(of: networkRecovery.path) { _, _ in resumeDiscoveryIfNeeded() }
         .onChange(of: discoveryFailed) { _, _ in resumeDiscoveryIfNeeded() }
         .onChange(of: canResumeDiscovery) { _, _ in resumeDiscoveryIfNeeded() }
         .sheet(isPresented:$showModeHelp) {
@@ -319,7 +319,7 @@ struct PhoneSetup: View {
                 ScrollView {
                     VStack(alignment:.leading,spacing:16) {
                         Text("先检查这台 \(deviceName)").font(.title.bold()).accessibilityAddTraits(.isHeader)
-                        item("wifi","检查无线局域网","打开“设置 → 无线局域网”，开启无线局域网并连接网络。")
+                        item("antenna.radiowaves.left.and.right","检查网络","可使用蜂窝数据或 Wi-Fi。请在系统设置中允许 Skydive 使用当前网络。")
                         item("network","允许访问本地网络","前往“设置 → 隐私与安全性 → 本地网络”，打开 \(appName) 的开关。")
                         primary("在这台 \(deviceName) 上重试") {
                             showModeHelp = false
@@ -353,7 +353,7 @@ struct PhoneSetup: View {
             developerModeInstructions
         case .welcome, .starting:
             VStack(spacing:18) {
-                item("shield","小火箭（Shadowrocket）","保持当前连接即可。Skydive 先验证回环，未通过时尝试本机直连。新版找不到路由开关也可以继续。")
+                item("shield","蜂窝数据或 Wi-Fi","可以保留当前 VPN。Skydive 先验证回环，再尝试本机直连。是否可用取决于设备提供的服务和配对验证结果。")
                 item("network","本地网络","轻点“允许”，以便 Skydive 找到这台 iPhone。")
             }.card()
         case .reveal where discoveryStatus == .denied:
@@ -447,8 +447,8 @@ struct PhoneSetup: View {
                     VStack(spacing:8) {
                         HStack {
                             if discoveryStatus == .checking { ProgressView().controlSize(.small) }
-                            Text(discoveryFailed && wifi.path == .unavailable
-                                 ? "请在“设置 → 无线局域网”中连接网络，然后返回 Skydive。"
+                            Text(discoveryFailed && networkRecovery.path == .unavailable
+                                 ? "请打开蜂窝数据或连接 Wi-Fi，然后返回 Skydive。"
                                  : discoveryStatus.message)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -458,7 +458,7 @@ struct PhoneSetup: View {
                             showModeHelp = true
                         }
                         .frame(minHeight:44)
-                        .accessibilityHint("查看无线局域网、本地网络和使用 Mac 设置的步骤。")
+                        .accessibilityHint("查看蜂窝数据、Wi-Fi、本地网络和使用 Mac 设置的步骤。")
                         Button(action:{ retryDiscovery() }) {
                             Label("重新尝试显示开发者模式",systemImage:"arrow.clockwise")
                                 .multilineTextAlignment(.center)
@@ -727,16 +727,16 @@ struct PhoneSetup: View {
     }
 
     private func resumeDiscoveryIfNeeded() {
-        if wifi.shouldRetry(failedDiscovery:discoveryFailed, canResume:canResumeDiscovery) {
+        if networkRecovery.shouldRetry(failedDiscovery:discoveryFailed, canResume:canResumeDiscovery) {
             retryDiscovery()
         }
     }
 
     // Observe while the sheet is visible. Never wait for this callback to start
     // the route check. A Wi-Fi-specific path can be down on a usable local VPN.
-    private func observeWiFi() async {
-        let monitor = NWPathMonitor(requiredInterfaceType:.wifi)
-        let (stream, sink) = AsyncStream<SetupJourney.WiFiRecovery.Path>.makeStream(
+    private func observeNetwork() async {
+        let monitor = NWPathMonitor()
+        let (stream, sink) = AsyncStream<SetupJourney.NetworkRecovery.Path>.makeStream(
             bufferingPolicy:.bufferingNewest(1))
         monitor.pathUpdateHandler = { path in
             switch path.status {
@@ -745,11 +745,11 @@ struct PhoneSetup: View {
             default: sink.yield(.unknown)
             }
         }
-        monitor.start(queue:DispatchQueue(label:"skyphone.setup.wifi"))
+        monitor.start(queue:DispatchQueue(label:"skyphone.setup.network"))
         defer { monitor.cancel(); sink.finish() }
         for await path in stream {
             guard !Task.isCancelled else { return }
-            wifi.path = path
+            networkRecovery.path = path
         }
     }
 
@@ -790,14 +790,14 @@ struct PhoneSetup: View {
                     setupFailure = .vpnFailed
                     let message = (error as? LocalizedError)?.errorDescription
                         ?? "连接检测未完成。请保留当前代理，稍后在前台重试。"
-                    fail(wifi.path == .unavailable ? "请先连接无线局域网。" + message : message)
+                    fail(message)
                 }
                 return
             }
             guard !Task.isCancelled else { return }
             await model.prepare()
             guard !Task.isCancelled else { return }
-            guard model.initialized else { setupFailure = .networkUnavailable; fail("请开启无线局域网，并在 Skydive 的系统设置中允许访问本地网络。",settings:true); return }
+            guard model.initialized else { setupFailure = .networkUnavailable; fail("请检查网络连接，并在 Skydive 的系统设置中允许访问本地网络。",settings:true); return }
             model.startDiscovery()
             if forcePair {
                 // Only an explicit request for a new attempt may skip the walkthrough.
@@ -898,11 +898,11 @@ struct PhoneSetup: View {
                     setupFailure = model.pairingAttempt?.phase == .starting ? .advertisingTimeout : .pairingTimeout
                     if model.pairingAttempt?.canRetryPairing == true { stage = .expired; return }
                     fail(model.pairingAttempt?.phase == .starting
-                         ? "无法开始配对。请检查无线局域网和本地网络权限后重试。"
+                         ? "无法开始配对。请检查网络连接和本地网络权限后重试。"
                          : "配对超时。请重试配对，然后在开发者模式中再次选择 \(model.pairingHostName)。",pair:true)
                 case .connectionLost, .secureConnectionFailed:
                     setupFailure = model.pairingAttempt?.failure == .connectionLost ? .connectionLost : .secureConnectionFailed
-                    fail("配对完成前连接已关闭。请保持无线局域网开启，再次选择 \(model.pairingHostName)。",pair:true)
+                    fail("配对完成前连接已关闭。请保持网络连接，再次选择 \(model.pairingHostName)。",pair:true)
                 case .incorrectCode:
                     setupFailure = .incorrectCode
                     fail("配对未获批准。请再次选择 \(model.pairingHostName) 并批准请求。",pair:true)
@@ -948,6 +948,8 @@ struct PhoneSetup: View {
             return
         } catch let issue as DiscoveryIssue {
             guard !Task.isCancelled else { return }
+            await model.captureConnectionFailure(for: selected, stage: phoneCheck)
+            guard !Task.isCancelled else { return }
             if justPaired { model.pairingFailed(.connectionFailed) }
             if let step = PhoneSetupRecovery(issue:issue) { recovery = step }
             let reason: SetupJourney.Reason = switch issue {
@@ -959,7 +961,8 @@ struct PhoneSetup: View {
             case .noResponse: source.discoveryFailure
             }
             setupFailure = reason
-            fail(issue.guidance, settings:issue == .localNetworkDenied || issue == .noResponse,
+            let hint = issue == .verificationFailed ? model.failedPhoneCheck?.route.checkpoint.guidance : nil
+            fail(hint ?? issue.guidance, settings:issue == .localNetworkDenied || issue == .noResponse,
                  pair:issue == .verificationRejected)
             return
         } catch GlideReconnectError.busy {
@@ -971,6 +974,8 @@ struct PhoneSetup: View {
         } catch {
             guard !Task.isCancelled else { return }
         }
+        await model.captureConnectionFailure(for: selected, stage: phoneCheck)
+        guard !Task.isCancelled else { return }
         let failure = model.lastFailure
         if failure == nil, let check = phoneCheck, check != .discovery {
             if justPaired { model.pairingFailed(.connectionFailed) }
@@ -987,7 +992,7 @@ struct PhoneSetup: View {
         if phoneCheck == .discovery {
             if justPaired { model.pairingFailed(.connectionFailed) }
             setupFailure = source.discoveryFailure
-            let hint = source == .saved ? "如果已在开发者模式中移除 Skydive，请轻点“重新配对”。否则，请检查无线局域网和本地网络权限后重试。" : PhoneCheck.discovery.recovery
+            let hint = source == .saved ? "如果已在开发者模式中移除 Skydive，请轻点“重新配对”。否则，请检查网络连接和本地网络权限后重试。" : PhoneCheck.discovery.recovery
             fail("Skydive 未找到已配对的 iPhone。" + hint, settings:true)
             return
         }
@@ -1010,11 +1015,11 @@ struct PhoneSetup: View {
             return
         }
         if justPaired { model.pairingFailed(.connectionFailed) }
-        explain("Skydive 无法连接这台 iPhone。请开启无线局域网、解锁手机，并检查 Skydive 的“本地网络”权限。",settings:true)
+        explain("Skydive 无法连接这台 iPhone。请检查网络连接、解锁手机，并检查 Skydive 的“本地网络”权限。",settings:true)
     }
 
     private func fail(_ text:String,settings:Bool = false,pair:Bool = false) {
-        SupportTrace.log(.setup,"设置失败",.error,[.manual:settings ? 1 : 0,.paired:pair ? 1 : 0],tags:[stage])
+        SupportTrace.log(.setup,"设置失败",.error,[.settingsOffered:settings ? 1 : 0,.rePairOffered:pair ? 1 : 0],tags:[stage])
         issue = text; openSettings = settings; retryPair = pair; stage = .failed
     }
 
@@ -1047,9 +1052,9 @@ struct PhoneSetup: View {
         case .deviceLocked: fail("请解锁这台 iPhone 后重试。")
         case .deviceBusy: fail("请先结束其他手机控制会话，再重试。")
         case .secureConnectionFailed where phoneCheck == .firstFrame:
-            fail("配对已保存。Skydive 已连接，但未收到第一帧屏幕画面。请保持 iPhone 解锁并打开无线局域网，然后轻点“重试”。")
+            fail("配对已保存。Skydive 已连接，但未收到第一帧屏幕画面。请保持 iPhone 解锁和网络畅通，然后轻点“重试”。")
         case .secureConnectionFailed where phoneCheck == .connection:
-            fail("配对已保存。Skydive 找到了这台 iPhone，但无法建立安全连接。请打开无线局域网、解锁 iPhone，然后轻点“重试”。")
+            fail("配对已保存。Skydive 找到了这台 iPhone，但无法建立安全连接。请保持网络连接并解锁 iPhone，然后轻点“重试”。")
         case .developerImageUnavailable,.developerImageIncompatible:
             fail("配对已保存。请重新打开“手机控制”并轻点“重新连接”，检查这台 iPhone 的开发者镜像。")
         case .needsPairing,.pairingTimedOut,.pairingRejected,.incorrectPairingCode,.corruptPairingRecord,.peerAuthenticationFailed:

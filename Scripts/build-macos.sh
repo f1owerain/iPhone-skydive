@@ -24,6 +24,8 @@ done
 xcrun swiftc --version
 python3 Scripts/check-shadowrocket.py
 python3 Scripts/bootstrap.py
+# Validate the patched Bonjour conversion before building the iOS libraries.
+bash Scripts/test-direct-route.sh
 export RUSTUP_TOOLCHAIN=1.95.0
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim

@@ -1,8 +1,19 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import Foundation
 import Testing
 @testable import CellUseTunnel
 
 struct LocalPacketRouteTests {
+    @Test func validatesOneExternalVPNPeer() {
+        for address in ["10.7.0.1", "172.16.0.2", "172.31.1.9", "192.168.0.9"] {
+            #expect(TunnelConfiguration.validatedPeer(" " + address + "/32 ") == address)
+        }
+        for invalid in ["", "10.7.0.1/24", "10.7.0.1/32/32", "10.7.0.1:", "010.0.0.1",
+                        "172.32.0.1", "8.8.8.8", "127.0.0.1", "localhost", "169.254.1.2", "::1"] {
+            #expect(TunnelConfiguration.validatedPeer(invalid) == nil)
+        }
+    }
+
     @Test func configurationRejectsInvalidOrBroadAddresses() throws {
         for address in ["127.0.0.1", "8.8.8.8", "0.0.0.0", "::1", "10.7.0.1/32",
                         "10.7.0", "10.7.0.256", "010.7.0.1", "10.7.0.1."] {

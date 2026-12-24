@@ -577,7 +577,42 @@
              (
 --- a/Rust/DeviceHubFFI/src/protocol.rs
 +++ b/Rust/DeviceHubFFI/src/protocol.rs
-@@ -402,6 +402,12 @@
+@@ -229,7 +229,7 @@
+ ) -> Result<(), PublicFailure> {
+     emitter.phase(DhConnectionPhase::VerifyingPairing, DhSessionState::Running)?;
+     let stream = stage(
+-        CONNECT_TIMEOUT,
++        remote_connect_timeout(&operation.mode),
+         PublicFailure::new(
+             "remote_pairing_connect_failed",
+             "pair_verify",
+@@ -245,15 +245,21 @@
+         .pairing_file(Some(&operation.target.peer_alternate_irk));
+     let verified_peer = operation.target.verified_identity();
+     let mut client = RemotePairingClient::new(socket, &operation.controller.identifier);
+-    match tokio::time::timeout(PAIR_VERIFY_TIMEOUT, client.attempt_pair_verify()).await {
++    // Discovery can encounter a listening socket that never replies to
++    // the initial handshake. Don't consume the entire reconnect window.
++    let hello_timeout = match &operation.mode {
++        RemoteMode::PairVerify => Duration::from_secs(2),
++        _ => PAIR_VERIFY_TIMEOUT,
++    };
++    match tokio::time::timeout(hello_timeout, client.attempt_pair_verify()).await {
+         Ok(Ok(_)) => {}
+-        Ok(Err(error)) => return Err(pair_verify_failure(error)),
++        Ok(Err(error)) => return Err(pair_hello_failure(error)),
+         Err(_) => {
+             return Err(PublicFailure::new(
+                 "pair_verify_failed",
+-                "pair_verify_timeout",
++                "pair_hello_timeout",
+                 true,
+-                "The authenticated Pair Verify exchange timed out.",
++                "The initial handshake timed out.",
+             ));
+         }
+     }
+@@ -402,6 +408,12 @@
      let readiness = verify_developer_readiness(&mut adapter, &mut handshake).await?;
  
      match operation.mode {
@@ -590,7 +625,23 @@
          RemoteMode::Screenshot => {
              capture_screenshot(&readiness, &mut adapter, &mut handshake, &emitter).await?;
              stage(
-@@ -469,12 +475,21 @@
+@@ -448,6 +460,15 @@
+ ///
+ /// Pair Verify-only discovery proves peer identity and leaves promotion to the
+ /// Swift persistence owner after the authenticated probe completes.
++fn remote_connect_timeout(mode: &RemoteMode) -> Duration {
++    // Discovery normally has five seconds, including a fresh Bonjour retry.
++    if matches!(mode, RemoteMode::PairVerify) {
++        Duration::from_secs(2)
++    } else {
++        CONNECT_TIMEOUT
++    }
++}
++
+ fn should_promote_provisional_record(mode: &RemoteMode, completion: DhPairingCompletion) -> bool {
+     completion == DhPairingCompletion::Provisional && !matches!(mode, RemoteMode::PairVerify)
+ }
+@@ -469,12 +490,21 @@
      provider: &mut impl RsdProvider,
      handshake: &mut RsdHandshake,
      emitter: &EventEmitter,
@@ -613,7 +664,7 @@
      let screenshot = stage(
          SCREENSHOT_TIMEOUT,
          PublicFailure::new(
-@@ -483,7 +498,7 @@
+@@ -483,7 +513,7 @@
              true,
              "The target did not return a screenshot.",
          ),
@@ -622,7 +673,7 @@
      )
      .await?;
      let dimensions = validate_png(&screenshot).map_err(|_| {
-@@ -494,7 +509,714 @@
+@@ -494,7 +524,714 @@
              "The target returned an invalid PNG screenshot.",
          )
      })?;
@@ -1338,7 +1389,7 @@
  }
  
  fn nonzero_video_ssrc(identifier: uuid::Uuid) -> u32 {
-@@ -737,7 +1459,7 @@
+@@ -737,7 +1474,7 @@
                  let trace_label = input_trace_label(&command);
                  if let Err(failure) = handle_control_command(
                          command,
@@ -1347,7 +1398,7 @@
                          VIDEO_SENDER_PORT,
                          &mut universal_hid,
                          keyboard_service_id,
-@@ -1127,7 +1849,7 @@
+@@ -1127,7 +1864,7 @@
  #[allow(clippy::too_many_arguments)]
  async fn handle_control_command(
      command: ControlCommand,
@@ -1356,7 +1407,7 @@
      remote_video_port: u16,
      universal_hid: &mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
      keyboard_service_id: u64,
-@@ -1137,6 +1859,7 @@
+@@ -1137,6 +1874,7 @@
  ) -> Result<(), PublicFailure> {
      match command {
          ControlCommand::VideoControlDatagram(datagram) => video_udp
@@ -1364,6 +1415,67 @@
              .send_to(remote_video_port, datagram.bytes)
              .await
              .map_err(|_| video_control_delivery_failed()),
+@@ -2136,6 +2874,20 @@
+     }
+ }
+ 
++fn pair_hello_failure(error: IdeviceError) -> PublicFailure {
++    let stage = match error {
++        IdeviceError::Socket(error) => match error.kind() {
++            std::io::ErrorKind::ConnectionReset => "pair_hello_reset",
++            std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe => "pair_hello_closed",
++            std::io::ErrorKind::TimedOut => "pair_hello_timeout",
++            _ => "pair_hello_transport",
++        },
++        IdeviceError::Timeout => "pair_hello_timeout",
++        other => return pair_verify_failure(other),
++    };
++    PublicFailure::new("pair_verify_failed", stage, true, "The initial handshake was interrupted.")
++}
++
+ fn pair_verify_failure(error: IdeviceError) -> PublicFailure {
+     let (stage, retryable) = match error {
+         IdeviceError::RemotePairing(RemotePairingError::PeerAuthenticationFailed) => {
+@@ -2407,6 +3159,14 @@
+     }
+ 
+     #[test]
++    fn only_candidate_tcp_connect_uses_the_short_discovery_budget() {
++        assert_eq!(remote_connect_timeout(&RemoteMode::PairVerify), Duration::from_secs(2));
++        for mode in [RemoteMode::ScreenshotProbe, RemoteMode::Screenshot, RemoteMode::ControlStream] {
++            assert_eq!(remote_connect_timeout(&mode), CONNECT_TIMEOUT);
++        }
++    }
++
++    #[test]
+     fn pair_verify_discovery_completes_without_entering_the_tunnel_path() {
+         let pair_verify_events = EventEmitterTestFixture::new();
+         assert!(
+@@ -2441,6 +3201,24 @@
+             &RemoteMode::Screenshot,
+             DhPairingCompletion::Committed,
+         ));
++    }
++
++    #[test]
++    fn hello_errors_preserve_authentication_and_distinguish_transport() {
++        use idevice::remote_pairing::errors::RemotePairingError;
++        use std::io::ErrorKind;
++        for (kind, expected) in [(ErrorKind::ConnectionReset, "pair_hello_reset"),
++                                 (ErrorKind::UnexpectedEof, "pair_hello_closed"),
++                                 (ErrorKind::BrokenPipe, "pair_hello_closed"),
++                                 (ErrorKind::TimedOut, "pair_hello_timeout"),
++                                 (ErrorKind::Other, "pair_hello_transport")] {
++            let fail = pair_hello_failure(IdeviceError::Socket(kind.into()));
++            assert!(fail.retryable);
++            assert_eq!(fail.stage, expected);
++        }
++        let denied = pair_hello_failure(IdeviceError::RemotePairing(RemotePairingError::PairVerifyFailed));
++        assert!(!denied.retryable);
++        assert_eq!(denied.stage, "pair_verify_peer_rejection");
+     }
+ 
+     #[test]
 --- a/Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift
 +++ b/Sources/DeviceHubLive/DeviceHubNativeInputMarshaller.swift
 @@ -74,6 +74,7 @@
@@ -2214,7 +2326,18 @@
          "pair_verify",
          "pair_verify_m2_authentication",
          "pair_verify_m2_decryption",
-@@ -472,7 +487,7 @@
+@@ -240,6 +255,10 @@
+         "pair_verify_protocol",
+         "pair_verify_timeout",
+         "pair_verify_transport",
++        "pair_hello_closed",
++        "pair_hello_reset",
++        "pair_hello_timeout",
++        "pair_hello_transport",
+         "pairing_listener",
+         "rsd_handshake",
+         "rotation",
+@@ -472,7 +491,7 @@
              peerIdentifier,
              maximumUTF8Length: 256
          )
@@ -2223,7 +2346,23 @@
              displayName,
              maximumUTF8Length: 256
          )
-@@ -621,6 +636,21 @@
+@@ -577,6 +596,7 @@
+ {
+     public let authTags: [Data]
+     public let endpoint: NativeResolvedEndpoint
++    public internal(set) var resolvedEndpoints: [NativeResolvedEndpoint]
+     public let identifier: UUID
+ 
+     public init(
+@@ -594,6 +614,7 @@
+         }
+         self.authTags = authTags
+         self.endpoint = endpoint
++        self.resolvedEndpoints = [endpoint]
+         self.identifier = identifier
+     }
+ 
+@@ -621,6 +642,21 @@
  }
  
  enum NativeSessionValidation {
@@ -2277,3 +2416,138 @@
          let hasControlCharacters = value.unicodeScalars.contains {
              CharacterSet.controlCharacters.contains($0)
          }
+--- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/FoundationBonjour.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/FoundationBonjour.swift
+@@ -1,5 +1,50 @@
+ import Darwin
+ import Foundation
++
++#if canImport(dnssd)
++import dnssd
++
++// Look only in the local mDNSResponder registry. Some cellular-only paths
++// have no multicast-capable LAN. A name is not an endpoint or an identity:
++// NetService must still resolve the current TXT, port and numeric addresses.
++private final class LocalPairingNames {
++    private var names: Set<String> = []
++
++    // The descriptor, callback context and Set stay on this worker. No callback
++    // can escape DNSServiceProcessResult or race with reference deallocation.
++    @concurrent static func read() async -> [String] {
++        let state = LocalPairingNames()
++        var ref: DNSServiceRef?
++        let localOnly = UInt32.max  // kDNSServiceInterfaceIndexLocalOnly
++        let code = DNSServiceBrowse(&ref, 0, localOnly, "_remotepairing._tcp", "local.",
++            { _, flags, _, error, name, _, _, raw in
++                guard error == 0, let name, let raw,
++                      let value = String(validatingCString: name), UUID(uuidString: value) != nil else { return }
++                let owner = Unmanaged<LocalPairingNames>.fromOpaque(raw).takeUnretainedValue()
++                if flags & UInt32(kDNSServiceFlagsAdd) == 0 {
++                    owner.names.remove(value)
++                } else if owner.names.count < 16 {
++                    owner.names.insert(value)
++                }
++            }, Unmanaged.passUnretained(state).toOpaque())
++        guard code == 0, let ref else { return [] }
++        defer { DNSServiceRefDeallocate(ref); withExtendedLifetime(state) {} }
++        let fd = DNSServiceRefSockFD(ref)
++        guard fd >= 0 else { return [] }
++        var input = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
++        let end = ContinuousClock.now.advanced(by: .milliseconds(460))
++        for _ in 0..<24 {
++            if Task.isCancelled || ContinuousClock.now >= end { break }
++            let count = poll(&input, 1, 25)
++            if count == 0 { continue }
++            guard count > 0, input.revents & Int16(POLLIN) != 0,
++                  DNSServiceProcessResult(ref) == 0 else { return [] }
++        }
++        return Task.isCancelled ? [] : state.names.sorted()
++    }
++}
++#endif
++
+ 
+ extension BonjourBrowserClient {
+     @MainActor
+@@ -56,14 +101,25 @@
+ @MainActor
+ private final class FoundationBonjourBrowserOwner {
+     private let bridge = FoundationBonjourBrowserDelegateBridge()
++    private var localLookup: Task<Void, Never>?
+ 
+     func start(
+         handler: @escaping @Sendable (BonjourBrowserEvent) -> Void
+     ) throws(BonjourNativeFailure) {
+         try bridge.start(handler: handler)
++        #if canImport(dnssd)
++        localLookup?.cancel()
++        localLookup = Task { @MainActor [weak self] in
++            let names = await LocalPairingNames.read()
++            guard !Task.isCancelled else { return }
++            self?.bridge.resolveLocalNames(names)
++        }
++        #endif
+     }
+ 
+     func stop() {
++        localLookup?.cancel()
++        localLookup = nil
+         bridge.stop()
+     }
+ }
+@@ -127,6 +183,20 @@
+         guard browser != nil else {
+             return
+         }
++        resolve(service)
++    }
++
++    func resolveLocalNames(_ names: [String]) {
++        guard browser != nil else { return }
++        for name in names {
++            guard !services.values.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
++                continue
++            }
++            resolve(NetService(domain: "local.", type: ValidatedRemotePairingService.serviceType, name: name))
++        }
++    }
++
++    private func resolve(_ service: NetService) {
+         services[ObjectIdentifier(service)] = service
+         service.delegate = self
+         service.includesPeerToPeer = true
+@@ -141,9 +211,14 @@
+         guard browser != nil else {
+             return
+         }
+-        services.removeValue(forKey: ObjectIdentifier(service))
+-        service.delegate = nil
+-        service.stop()
++        // Retire a supplementary resolver too. Its late result must not
++        // resurrect an announcement withdrawn by the system browser.
++        let removed = services.filter { $0.value.name.caseInsensitiveCompare(service.name) == .orderedSame }
++        for (key, entry) in removed {
++            services.removeValue(forKey: key)
++            entry.delegate = nil
++            entry.stop()
++        }
+         handler?(.removed(serviceName: service.name))
+     }
+ 
+--- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/DeviceHubClientLive.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/DeviceHubClientLive.swift
+@@ -571,11 +571,13 @@
+     else {
+         throw NativeSessionContractError.invalidText
+     }
+-    return try NativeRemoteService(
++    var candidate = try NativeRemoteService(
+         endpoint: endpoint,
+         identifier: identifier,
+         authTags: service.authTags
+     )
++    candidate.resolvedEndpoints = service.resolvedEndpoints
++    return candidate
+ }
+ 
+ func verifiedM5(

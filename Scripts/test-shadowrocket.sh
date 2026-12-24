@@ -21,9 +21,12 @@ enum ExistingLocalRoute {
         get { state.withLock { value } }
         set { state.withLock { value = newValue } }
     }
-    static func current() -> Route? { verified }
-    static func verify() async -> Route? { verified }
-    static func inspect() async -> (route: Route?, result: LocalRouteProbe) {
+    nonisolated(unsafe) private static var address = "10.7.0.1"
+    static func current(peer: String) -> Route? { state.withLock { peer == address ? value : nil } }
+    static func verify(peer: String) async -> Route? {
+        state.withLock { address = peer; return value }
+    }
+    static func inspect(peer: String) async -> (route: Route?, result: LocalRouteProbe) {
         (verified, verified == nil ? .noEcho : .tcp)
     }
     @MainActor static func activeTunnels() throws -> Set<UInt32> { active }
@@ -52,6 +55,17 @@ enum ExistingLocalRoute {
         precondition(launches == 0 && prompts == 0 && connection.status == .connected)
         let valid = connection.routeValidator()
         precondition(valid())
+        do { try connection.useDeviceAddress("8.8.8.8"); fatalError() } catch TunnelError.invalidAddresses {}
+        precondition(connection.status == .connected)
+        try connection.useDeviceAddress("172.19.4.33/32")
+        precondition(connection.status == .disconnected)
+        let custom = try await connection.probeExisting()
+        let pinned = connection.routeValidator()
+        precondition(custom && pinned() && !valid() && connection.deviceAddress == "172.19.4.33")
+        precondition(launches == 0 && prompts == 0)
+        try connection.useDeviceAddress("10.7.0.1")
+        let standard = try await connection.probeExisting()
+        precondition(standard && !pinned() && valid())
         ExistingLocalRoute.verified = 9
         precondition(!valid())
         ExistingLocalRoute.verified = nil

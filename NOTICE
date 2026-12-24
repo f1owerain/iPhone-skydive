@@ -9,11 +9,12 @@ Spoken replies include code adapted from Mobile Dive 1.0 (27), copyright
 2026 PallavAg, Apache License 2.0, https://github.com/PallavAg/mobile-dive
 (commit 2c44d55). See SkyVoice.txt for dependency and voice credits.
 
-iPhone-skydive community edition, 0.30.0 (119)
+iPhone-skydive community edition, 0.30.0 (121)
 Modified by f1owerain and contributors from anandx/skydive-ios,
 https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469
 Changes include Simplified Chinese localization, verified external VPN reuse,
-authenticated same-device routing, network diagnostics,
+authenticated multi-address routing, local DNS-SD discovery, cellular
+reconnection, staged network diagnostics,
 removal of analytics and feedback uploads, session prompt options, input and
 shortcut changes, local diagnostics, original compass graphics and public
 build instructions. See CHANGELOG.md for details.
