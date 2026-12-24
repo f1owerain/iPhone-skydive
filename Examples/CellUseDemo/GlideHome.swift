@@ -924,6 +924,13 @@ private struct SkydiveSettings: View {
                         }
                     }
                     .disabled(live.active)
+                    NavigationLink {
+                        LocalVPNView(model: model, allowSetup: !live.active && !account.skydiveAccessDenied &&
+                            !account.needsAccessDecision && !account.needsInitialCheck(returning: returning))
+                    } label: {
+                        settingLabel("本机 VPN", icon: "lock.shield", color: .indigo)
+                    }
+                    .disabled(live.active)
                     NavigationLink { NetworkDiagnosticsView(model: model) } label: {
                         settingLabel("网络诊断", icon:"network", color:.blue)
                     }

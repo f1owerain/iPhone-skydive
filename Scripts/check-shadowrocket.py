@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
-"""Check trial source configuration and, when supplied, an unsigned IPA."""
+"""Validate both build variants and a specific unsigned device IPA."""
 import plistlib
 import re
+import struct
 import sys
 import zipfile
 from pathlib import Path
@@ -83,14 +84,42 @@ def check_project():
             "localConnection.useDeviceAddress(vpnPeer)" in model,
             "Automatic discovery must not launch a VPN")
     diagnostics = source("Examples/CellUseDemo/NetworkDiagnosticsView.swift")
-    require(all(item in diagnostics for item in ("网络诊断", "ChatGPT", "Bonjour", "choice.confirm()",
-            "canOfferManualStart", "confirmSwitch: { false }")), "Missing diagnostics or manual start guard")
+    require(all(item in diagnostics for item in ("网络诊断", "ChatGPT", "Bonjour", "本机 VPN 回环")),
+            "Missing independent diagnostics")
+    panel = source("Examples/CellUseDemo/LocalVPNView.swift")
+    require(all(t in panel for t in ("#if SKYDIVE_EMBEDDED_VPN", "request(.start)", "request(.internet)",
+            ".alert(item: $pending)", "request.context.stillValid", "eligible: { eligible() }",
+            "model.embeddedVPN.stopOwnProfile()", "openInternetProxy(afterConfirmation:", "inspectRoute(peer:",
+            "model.checkVPNReachability()", "testflight.apple.com/join/wYbNqWHp", "免费签名版")),
+            "Missing manual switch gate or Local VPN checks")
+    require("model.embeddedVPN.connect(" in panel and panel.count(".embeddedVPN.connect(") == 1,
+            "Unexpected VPN start path")
+    for path in (root / "Examples/CellUseDemo").glob("*.swift"):
+        if path.name == "LocalVPNView.swift":
+            continue
+        data = path.read_text()
+        require(not any(t in data for t in (".embeddedVPN.connect(", "openInternetProxy(",
+                "startVPNTunnel(", "stopVPNTunnel(", ".embeddedVPN.recover", ".embeddedVPN.renew")),
+                "Unexpected VPN side effect: " + path.name)
     require("VPNRouteCheck.isOnThisDevice" in source("Runtime/Sources/PhoneProbeRouting/RoutedNativeClient.swift"),
             "Missing same-device validation")
     package = source("Package.swift")
-    for name in ["CellUsePacketTunnelProvider.swift", "CellUseTunnelController.swift"]:
-        require(name in package.split("exclude: [", 1)[1].split("]", 1)[0],
-                "Provider included in trial build")
+    require('.target(name: "CellUseEmbeddedTunnel", dependencies: ["CellUseTunnel"])' in package
+            and "CellUseEmbeddedTunnel" not in spec, "Embedded SDK must be separate from Personal Team")
+    overlay = source("project-vpn.yml")
+    require(all(t in overlay for t in ("- project.yml", "GlideTunnel:", "- target: GlideTunnel",
+            "SKYDIVE_EMBEDDED_VPN", "Templates/EmbeddedTunnel/Host.entitlements",
+            "Templates/EmbeddedTunnel/Tunnel.entitlements", "$(PROBE_BUNDLE_ID).tunnel")),
+            "Incomplete embedded target")
+    for name in ["Host", "Tunnel"]:
+        entitlements = plistlib.loads((root / f"Templates/EmbeddedTunnel/{name}.entitlements").read_bytes())
+        require(entitlements == {"com.apple.developer.networking.networkextension": ["packet-tunnel-provider"]},
+                "Unexpected Network Extension entitlement")
+    info = plistlib.loads((root / "Config/Info.plist").read_bytes())
+    for path in ("Templates/EmbeddedTunnel/Info.plist", "Config/Activity.plist"):
+        ext = plistlib.loads((root / path).read_bytes())
+        require(all(ext[key] == info[key] for key in ("CFBundleVersion", "CFBundleShortVersionString")),
+                "Build number mismatch in " + path)
     check_info(plistlib.loads((root / "Config/Info.plist").read_bytes()), "$(PRODUCT_BUNDLE_IDENTIFIER)")
     require(plistlib.loads((root / "Config/Activity.plist").read_bytes())["CFBundleDisplayName"] == "Skydive",
             "Unexpected Live Activity name")
@@ -115,10 +144,10 @@ def check_project():
     for key, text in info.items():
         if key.endswith("UsageDescription"):
             require(f'"{key}" = "{text}";' in permissions, "Permission mismatch: " + key)
-    print("Skydive Chinese UI, four prompt modes, shortcut, permissions, trial target and Shadowrocket source checks passed")
+    print("Skydive Chinese UI, four prompt modes, shortcut, permissions, Personal Team and embedded VPN target checks passed")
 
 
-def check_ipa(path):
+def check_ipa(path, embedded):
     app = "Payload/CellUseDemo.app/"
     with zipfile.ZipFile(path) as archive:
         require(archive.testzip() is None, "Broken zip archive")
@@ -133,8 +162,26 @@ def check_ipa(path):
         expected = plistlib.loads((root / "Config/Info.plist").read_bytes())
         require(info.get("CFBundleVersion") == expected["CFBundleVersion"], "Unexpected IPA build number")
         plugins = [n for n in names if n.endswith(".appex/Info.plist")]
-        require(len(plugins) == 1, "Expected exactly one extension")
-        activity = plistlib.loads(archive.read(plugins[0]))
+        activity_path = app + "PlugIns/SkydiveActivity.appex/Info.plist"
+        tunnel_path = app + "PlugIns/GlideTunnel.appex/Info.plist"
+        require(set(plugins) == ({activity_path, tunnel_path} if embedded else {activity_path}),
+                "Incorrect extensions for selected signing variant")
+        if embedded:
+            tunnel = plistlib.loads(archive.read(tunnel_path))
+            require(tunnel["CFBundleIdentifier"] == bundle + ".tunnel" and
+                    tunnel["CFBundleVersion"] == info["CFBundleVersion"] and
+                    tunnel["CFBundleShortVersionString"] == info["CFBundleShortVersionString"] and
+                    tunnel["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.networkextension.packet-tunnel"
+                    and tunnel["NSExtension"]["NSExtensionPrincipalClass"] == "GlideTunnel.PacketTunnelProvider",
+                    "Incorrect embedded packet tunnel")
+        for plist in [app + "Info.plist", *plugins]:
+            metadata = plistlib.loads(archive.read(plist))
+            binary = archive.read(plist.removesuffix("Info.plist") + metadata["CFBundleExecutable"])
+            require(struct.unpack_from("<II", binary) == (0xFEEDFACF, 0x0100000C), "Expected arm64 executable")
+            if plist == app + "Info.plist":
+                require((b"NETunnelProviderManager" in binary) == embedded,
+                        "Unexpected host Network Extension manager linkage")
+        activity = plistlib.loads(archive.read(activity_path))
         check_language(activity)
         require(activity.get("CFBundleVersion") == info["CFBundleVersion"], "Extension build mismatch")
         require(any(n.endswith("/zh-Hans.lproj/InfoPlist.strings") for n in names),
@@ -145,7 +192,7 @@ def check_ipa(path):
                 "Unexpected extension type")
         found_launch = False
         for item in names:
-            require(not re.search(r"glidetunnel|mixpanel", item, re.I), "Unexpected component")
+            require("mixpanel" not in item.lower() and (embedded or "glidetunnel" not in item.lower()), "Unexpected component")
             if not (item.startswith(app) and "/" not in item[len(app):]):
                 continue
             if not (item == app + info["CFBundleExecutable"] or item.endswith(".dylib")):
@@ -161,4 +208,4 @@ def check_ipa(path):
 if __name__ == "__main__":
     check_project()
     if len(sys.argv) > 1:
-        check_ipa(Path(sys.argv[1]))
+        check_ipa(Path(sys.argv[1]), "--embedded" in sys.argv[2:])

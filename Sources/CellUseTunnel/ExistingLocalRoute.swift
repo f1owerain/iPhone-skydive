@@ -7,7 +7,7 @@ import Foundation
 /// An ordinary default VPN route is insufficient. Require the OS-selected VPN
 /// and a round trip to this process's own ephemeral port.
 /// This is a routing check only. Native pairing and peer verification still apply.
-enum ExistingLocalRoute {
+package enum ExistingLocalRoute {
     // A tunnel is a hint, not proof that a particular VPN is active.
     // Ignore dormant and link-local-only interfaces commonly present on iOS.
     static func candidate(name: String, up: Bool, address: [UInt8]) -> Bool {
@@ -22,7 +22,7 @@ enum ExistingLocalRoute {
         }
     }
 
-    static func activeTunnels() throws -> Set<UInt32> {
+    package static func activeTunnels() throws -> Set<UInt32> {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let head else { throw TunnelError.connectionStopped }
         defer { freeifaddrs(head) }
@@ -52,9 +52,9 @@ enum ExistingLocalRoute {
         return indices
     }
 
-    struct Route: Equatable, Sendable {
-        let index: UInt32
-        let address: in_addr_t
+    package struct Route: Equatable, Sendable {
+        package let index: UInt32
+        package let address: in_addr_t
     }
 
     private static func endpoint(_ address: in_addr_t) -> sockaddr_in {
@@ -87,7 +87,7 @@ enum ExistingLocalRoute {
         return local.sin_addr.s_addr
     }
 
-    static func current(peer input: String = TunnelConfiguration.standard.deviceAddress) -> Route? {
+    package static func current(peer input: String = TunnelConfiguration.standard.deviceAddress) -> Route? {
         guard let address = TunnelConfiguration.validatedPeer(input) else { return nil }
         let peer = inet_addr(address)
         guard let source = selectedSource(for:peer), source != peer else { return nil }
@@ -113,7 +113,7 @@ enum ExistingLocalRoute {
         return match
     }
 
-    static func verify(peer: String = TunnelConfiguration.standard.deviceAddress) async -> Route? {
+    package static func verify(peer: String = TunnelConfiguration.standard.deviceAddress) async -> Route? {
         await inspect(peer: peer).route
     }
 

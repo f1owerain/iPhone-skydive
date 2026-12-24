@@ -1,22 +1,30 @@
 <!-- Modified by f1owerain for iPhone-skydive. See CHANGELOG.md. -->
 # 在 Windows 上安装 iPhone 版 Skydive
 
-本页适用于 0.30.0（121）源码预发布版。请先[从源码构建或使用自己的公开 Fork 编译](releasing.md)。若安装之前发布的 118 版，请使用[118 版安装说明](https://github.com/f1owerain/iPhone-skydive/blob/v0.30.0-118/Docs/Shadowrocket-安装说明.md)。
+适用于 Skydive 中文社区版 0.30.0（122）。[下载本版](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-122) · [自行构建](releasing.md) · [Apple 签名权限表](https://developer.apple.com/help/account/reference/supported-capabilities-ios/)
+
+| 你的条件 | 使用哪一份 | 本机控制路径 |
+|---|---|---|
+| Windows、Sideloadly、免费 Apple ID | **Personal** | 复用已经通过验证的 VPN 回环，或在允许时尝试本机直连。 |
+| 同一开发团队能为主应用和扩展签发 Packet Tunnel 权限 | **EmbeddedVPN** | 可在中文版里手动开启本机 VPN。 |
+| 免费 Apple ID，希望直接体验内置 VPN | [上游 SkyPhone AI TestFlight](https://testflight.apple.com/join/wYbNqWHp) | 使用上游开发者签名的独立应用。受测试名额、区域、有效期和账号权限限制。 |
+
+**两个 IPA 都未签名，请二选一。** 免费账号签署 EmbeddedVPN 或移除其扩展不能获得内置 VPN 功能。通常同一部 iPhone 上这两条设备 VPN 会相互替换。开启本机 VPN 后，若当前网络必须经过小火箭才能访问 ChatGPT，语音可能中断。两版均不提供外网节点，也不会导入小火箭的订阅。
 
 公开版使用未签名 IPA。请在自己的电脑上操作，不需要向项目维护者提供账号或证书。升级旧版时如需保留数据，请沿用同一签名账号、包名和扩展选项，避免先卸载。免费签名的有效期取决于 Apple 的描述文件。
 
 ## 先配置 iPhone
 
 1. 使用 iOS 27 或更高版本的 iPhone。保持手机解锁，可使用蜂窝数据或 Wi-Fi。仅用流量时请确认系统允许 Skydive 和现有 VPN 使用蜂窝数据。
-2. 如果已在使用小火箭，请保持当前连接，确认当前节点可以访问 ChatGPT。121 版不要求打开“包含路由 10.7.0.1/32”。旧版开关已生效时可保留原配置。
+2. 如果已在使用小火箭，请保持当前连接，确认当前节点可以访问 ChatGPT。122 版不要求打开“包含路由 10.7.0.1/32”。旧版开关已生效时可保留原配置。
 3. 保留原有订阅、节点和代理规则。无需开启 HTTPS 解密，也不需要导入或信任 CA 证书。
 
 ## 下载和校验
 
-从本次公开 Fork 构建的 Actions 页面下载并解压 `Skydive-zh-Hans-unsigned`。确认 `BUILD-INFO.txt` 对应预期提交。将 IPA 和 `SHA256SUMS` 放在同一目录，打开 PowerShell 执行以下命令。
+从 Releases 下载对应 IPA 和校验文件，或从 Actions 页面下载并解压 `Skydive-zh-Hans-unsigned`。确认 `BUILD-INFO.txt` 对应预期提交。下方示例验证排在校验文件第一行的 Personal 版。将 IPA 和 `SHA256SUMS` 放在同一目录，打开 PowerShell 执行以下命令。
 
 ```powershell
-$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath .\Skydive-zh-Hans-121-unsigned.ipa).Hash
+$actual = (Get-FileHash -Algorithm SHA256 -LiteralPath .\Skydive-zh-Hans-122-Personal-unsigned.ipa).Hash
 $expected = ((Get-Content -LiteralPath .\SHA256SUMS -TotalCount 1) -split '\s+')[0]
 $actual -eq $expected
 ```
@@ -30,12 +38,28 @@ $actual -eq $expected
 3. 点 Start 后完成本地签名。安装后若提示未受信任，在“设置 → 通用 → VPN 与设备管理”里只信任自己的开发者身份。按系统提示在“设置 → 隐私与安全性”打开开发者模式并重启。
 4. 免费签名通常 7 天到期。可在到期前用相同设置重签，或按 Sideloadly 说明开启后台刷新并保持电脑与手机可连接。[Apple 个人账户限制](https://developer.apple.com/cn/help/account/basics/about-your-developer-account)
 
-如果工具重写包名，试用版会在后台任务标识不匹配时跳过延长配对任务，继续使用普通后台时限。此时应尽快完成配对并返回。通知按普通优先级发送。试用版不申请内置 VPN 和时间敏感通知权限。
+如果工具重写包名，Personal 版会在后台任务标识不匹配时跳过延长配对任务，继续使用普通后台时限。此时应尽快完成配对并返回。通知按普通优先级发送。Personal 版不申请内置 VPN 和时间敏感通知权限。
+
+## 免费签名如何尝试使用已签名的本机 VPN
+
+1. 先保留小火箭，完成中文版 ChatGPT 登录，确认账号访问权限。已有 121 配对时，请勿卸载或删除配对。若当前回环已通过，可直接测试手机控制。
+2. 如果仍是 `LINK-01` 且没有回环，打开「设置 → 本机 VPN → 查看 SkyPhone AI 测试邀请」。用 Apple TestFlight 安装上游版。两款都可能显示为 Skydive，中文版使用罗盘图标。请核对版本号，勿将配对文件或授权码从一个 App 复制到另一个。
+3. 在上游版按它的要求完成登录，进入 Settings → Phone control。仅在愿意切换时批准使用本机 VPN。iOS 可能断开小火箭。先确认系统 VPN 中 SkyPhone 的本机连接保持开启，不要在两款 App 内同时进行配对、测试或共享。也可直接在上游版独立完成手机控制。
+4. 返回**中文版**「设置 → 本机 VPN」点「重新检测」。上游[标准配置](https://github.com/anandx/skydive-ios/blob/4dddb37abca2f764493591c57a068fbf99f9af58/Sources/CellUseTunnel/TunnelConfiguration.swift)使用同一对地址。若之前修改过设备地址，请先到「网络诊断」恢复默认 `10.7.0.1`。回环通过后点「连接手机，暂不共享」，用中文版原有配对重新连接。两个 App 只能尝试共用路由，各自独立验证配对。
+5. 此方案未在真机上验证。若无法加入上游测试且手上没有其他已签名的本机隧道，免费签名不能补出这个权限。已有同类本机回环工具时也可手动连接后复测。
+
+## EmbeddedVPN 的签名与启停
+
+有匹配签名资格时，在 Mac 上设置自己的 `Config/Local.xcconfig`，使用 `bash Scripts/build-macos.sh embedded`。在 Xcode 打开生成的工程，主程序、GlideTunnel 和 SkydiveActivity 使用同一开发团队，标识分别为主包名、主包名加 `.tunnel` 和主包名加 `.activity`。主程序和隧道目标均需在 Signing & Capabilities 中启用 Network Extensions 下的 Packet Tunnel，并匹配描述文件。实时活动无需该权限。用自己的设备运行已签名版本。
+
+进入「设置 → 本机 VPN → 启动内置 VPN」，阅读警告后确认本次操作，允许系统添加配置。若已有有效回环，将优先复用。内置隧道仅回送 `10.7.1.1` 到 `10.7.0.1/32` 的 IPv4 TCP/UDP，不改 DNS，不转发外网。退出共享不会代替你切换 VPN。
+
+两版切回小火箭前都请先结束共享和手机控制。进入「设置 → 本机 VPN → 切回小火箭」并确认。也可以在 iOS 手动切换。需要单独停止中文版自有隧道时，选择「停止内置 VPN」。免费版不管理其他 App 的配置。切回后请核对小火箭连接和 HTTPS，原来的控制路径可能丢失。
 
 ## 网络诊断与手机控制
 
 1. 打开 Skydive 的“设置 → 网络诊断”，按系统提示允许本地网络访问。若曾拒绝，在 iPhone 的“设置 → 隐私与安全性 → 本地网络”中开启 Skydive 的权限。
-2. 检查可用网络、ChatGPT、外部 VPN 回环和 Bonjour 浏览。小火箭已连接时无需手动打开它。若未收到回环，请继续进入“设置 → 手机控制”，尝试本机直连。
+2. 检查可用网络、ChatGPT、本机 VPN 回环和 Bonjour 浏览。小火箭已连接时无需手动打开它。若未收到回环，请继续进入“设置 → 手机控制”，尝试本机直连。
 3. 首次使用时按引导开启开发者模式并开始配对。出现“在设置中批准配对”后，前往 iPhone 的“设置 → 隐私与安全性 → 开发者模式”，只批准与应用显示名称一致的配对项，尽快返回 Skydive。若出现“准备 iPhone”，按提示完成开发者镜像准备。
 4. 先运行“设置 → 测试手机控制”，检查是否收到新画面和真实点击。确定愿意共享后再登录并启动 ChatGPT 会话。共享期间屏幕和麦克风音频会发给 OpenAI，请先隐藏敏感通知。
 
@@ -51,19 +75,15 @@ $actual -eq $expected
 
 ### 仅使用蜂窝数据
 
-在 iPhone 系统设置关闭 Wi-Fi，确认 4G 或 5G 网络正常。保持原 VPN 连接，无需切换飞行模式。等网络稳定后，在「手机控制」中重新连接。若出现 `LINK-01`，请对照[失败时的原生检查](诊断日志.md#link-01)区分无本机地址和握手中断。应用不会把发现服务、HTTPS 可达或 TCP 接通当作控制成功。
+在 iPhone 系统设置关闭 Wi-Fi，确认 4G 或 5G 网络正常。保持选定 VPN 连接，无需切换飞行模式。等网络稳定后，在「手机控制」中重新连接。若出现 `LINK-01`，请对照[失败时的原生检查](诊断日志.md#link-01)区分无本机地址和握手中断。应用不会把发现服务、HTTPS 可达或 TCP 接通当作控制成功。
+
+若**已有配对、开发者镜像就绪、回环通过**，但蜂窝启动仍失败，可试验分步连接。暂时关闭蜂窝数据会中断上网，请自行决定。保持本机 VPN，关掉蜂窝数据后回「本机 VPN」重新检测，回环通过后点「连接手机，暂不共享」。等待新画面和触控就绪，保持此会话，恢复蜂窝数据。两处网络检查都通过后再手动开始共享。若暂停数据会使 VPN 断开，请恢复数据，勿反复重试。首次登录或准备开发者镜像需要联网。
 
 ### 使用其他 VPN
 
 默认地址为 `10.7.0.1`。只有 VPN 文档明确说明提供本机回环且设备地址不同时，才在「设置 → 网络诊断 → 其他 VPN 的回环地址」填写设备 IP 再保存。支持单个私有 IPv4，可附 `/32`。不要填代理节点、路由器地址或本机隧道接口地址。保存仅改变应用中的探测目标，无法给第三方 VPN 增加回环能力。
 
-项目的[内置隧道](embedded-tunnel.md)可以为指定设备地址提供本机 IPv4 TCP/UDP 回环。它不提供 ChatGPT 上网代理，需要 Network Extensions 的 Packet Tunnel 签名权限，也可能替换其他设备级 VPN。121 社区版没有打包这个扩展。
-
-### 回环与直连均失败时
-
-先保持小火箭连接，换到允许局域网发现的可信 Wi-Fi 后重试。若当前 VPN 无法回送本机数据且 iOS 拒绝直连，Skydive 无法代替第三方 VPN 创建回环。仅手填 TUN 路由也无法提供这一能力。
-
-只有在本人接受切换 VPN 时，才考虑由可信路由器提供上网代理，并在手机上改用 [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044)。参考[原项目配置](setup.md)设置 Device IP `10.7.0.1/32` 与 Tunnel IP `10.7.1.1/32`。这会替换手机上的小火箭 VPN，应用不会自动执行。该替代配置也需要实机验证。
+当小火箭 2.2.94 无法提供有效回环且 iOS 拒绝直连时，单独填写 TUN 路由无法解决。若需要始终由小火箭提供外网代理，可在另一台可信设备上使用它的局域网代理共享，并在同一可信 Wi-Fi 上配置 HTTP 代理。此方案依赖第二台设备，系统代理不一定覆盖实时媒体，不适用于纯蜂窝。请勿把代理对公网开放。
 
 ### 真机验收
 

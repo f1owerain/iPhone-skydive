@@ -123,10 +123,31 @@ enum ExistingLocalRoute {
               catch ShadowrocketHandoff.Failure.noLoopback { precondition(accepted) }
             precondition(count == 1)
         }
+        // A separate internet handoff always asks the selected proxy to
+        // connect. A working local reflector must not short-circuit this action.
+        let returned = try ShadowrocketConnection.switchContext()
+        let initial = launches
+        ExistingLocalRoute.active = [4,6,8]
+        do {
+            try await connection.openInternetProxy(afterConfirmation: returned)
+            fatalError("New VPN after confirmation")
+        } catch TunnelError.configurationInUse {}
+        ExistingLocalRoute.active = []
+        foreground = false
+        do {
+            try await connection.openInternetProxy(afterConfirmation: returned)
+            fatalError("Background handoff")
+        } catch TunnelError.configurationInUse {}
+        precondition(launches == initial)
+        foreground = true
+        ExistingLocalRoute.verified = 7
+        try await connection.openInternetProxy(afterConfirmation: returned)
+        precondition(launches == initial + 1 && connection.status == .disconnected)
+        print("Explicit internet handoff, changed VPN, foreground gate and no assumed phone route passed")
         print("Shadowrocket route reuse, single launch, consent, foreground, timeout and disconnect checks passed")
     }
 }
 SWIFT
-swiftc -swift-version 6 "$src/TunnelConfiguration.swift" "$src/VPNRoutePolicy.swift" \
+swiftc -package-name CellUse -swift-version 6 "$src/TunnelConfiguration.swift" "$src/VPNRoutePolicy.swift" \
     "$tmp/Controller.swift" "$tmp/Tests.swift" -o "$tmp/Tests"
 "$tmp/Tests"

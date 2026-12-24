@@ -106,12 +106,12 @@ enum PreparationStep: UInt8 {
     // Called only following an explicit Start. Never start pairing here.
     func restorePhone() async throws {
         try Task.checkCancellation()
-        if readyToStream { return }
+        if readyToStream && canDiscoverPhone { return }
         guard agentRun?.active != true, !pairing else { throw GlideReconnectError.busy }
         // Allow a returning foreground session to deliver its next frame.
         for _ in 0..<10 where closing || hasSession || connecting {
             try await Task.sleep(for:.milliseconds(150))
-            if readyToStream { return }
+            if readyToStream && canDiscoverPhone { return }
         }
         guard !closing else { throw GlideReconnectError.busy }
         // Stop already closed the transport. Keep the idle paired client.
@@ -214,7 +214,7 @@ enum PreparationStep: UInt8 {
         // A fast result from that new browser must still be consumed on poll one.
         // A direct TCP refusal can be faster than the first UI poll. The current
         // browser owns its results. A retired browser cannot publish into it.
-        let consumeCurrent = afterSnapshot != nil || routeMode == .direct
+        let consumeCurrent = afterSnapshot != nil || routeMode == .direct || localConnection.usingExistingRoute
         var baseline = consumeCurrent ? 0 : (initialVerification?.0 ?? 0)
         var restarted = afterSnapshot != nil
         var verifiedAttempt = false
@@ -338,8 +338,12 @@ enum PreparationStep: UInt8 {
                             deadline = min(ordinaryDeadline, max(deadline, ContinuousClock.now.advanced(by: .seconds(3))))
                             // Only an explicitly retryable native transport error can
                             // switch the candidate. Authenticate it in a fresh browser.
-                            try await restartPhoneDiscovery(mode: routeMode == .skyPhone ? .direct :
-                                (renewals > 0 && localConnection.usingExistingRoute ? .skyPhone : nil))
+                            // A working reflector can be the only usable destination on
+                            // cellular. Retry it first, with a new service and verification.
+                            let useEcho = localConnection.usingExistingRoute && localConnection.status == .connected
+                            try await restartPhoneDiscovery(mode: routeMode == .skyPhone
+                                ? (useEcho ? .skyPhone : .direct)
+                                : (renewals > 0 && useEcho ? .skyPhone : nil))
                             continue
                         }
                     }
@@ -357,7 +361,9 @@ enum PreparationStep: UInt8 {
                 browserRetryAt = nil
                 browserRetryUsed = true
                 verifySnapshot = discoverySnapshots
-                try await restartPhoneDiscovery()
+                // After two transient failures give direct discovery its final
+                // bounded attempt. Never rotate paths after identity rejection.
+                try await restartPhoneDiscovery(mode: routeMode == .skyPhone ? .direct : nil)
                 continue
             }
             if !requested, !backgrounded, !verifying, canStart, discoveryActive,

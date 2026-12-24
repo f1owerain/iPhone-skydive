@@ -33,13 +33,13 @@ extension RouteDiagnostics.Checkpoint {
     var guidance: String? {
         switch self {
         case .noLocalEndpoint:
-            "与配对记录匹配的服务没有可用的本机地址。请保留当前 VPN，确认已允许访问本地网络。仅用蜂窝数据时，系统可能没有公布可直连的地址。"
+            "系统没有公布可直连的本机地址。请保留配对，在“设置 → 本机 VPN”检查回环。切换前确认外网能否继续访问 ChatGPT。"
         case .endpointChanged, .noTunnel:
             "网络路径或服务已变化。请在网络稳定后重新连接，重新验证设备。"
         case .connectFailed:
             "未能建立到配对服务的 TCP 连接。请保持手机解锁并检查开发者模式。若 iOS 不允许本机访问且没有可用回环，当前路径无法控制手机。"
         case .helloReset, .helloClosed, .helloTimeout, .helloInterrupted:
-            "TCP 已连接，初始握手未完成。先保留配对。若所有本机地址都失败，请确认开发者模式已开启，并检查 VPN 是否提供本机回环。"
+            "TCP 已连接，初始握手未完成。请先保留配对，确认开发者模式已开启，再到“设置 → 本机 VPN”检查回环。"
         case .timeout, .transport:
             "配对验证超时或传输中断。请等网络稳定后重试，无需先删除配对。"
         case .rejected:
@@ -64,29 +64,7 @@ struct NetworkDiagnosticsView: View {
     @State private var peerMessage = ""
     @State private var echo: LocalRouteProbe?
     @State private var bonjour = "未检查"
-    @State private var opening = false
-    @State private var handoffMessage = ""
-    @State private var choice = VPNChoice()
     @Environment(\.scenePhase) private var phase
-
-    private var internet: String {
-        if model.checkingVPN { return "正在检查…" }
-        switch model.chatGPTReachability {
-        case .reachable: return "HTTPS 可达"
-        case .unreachable: return "两次连接失败"
-        case .unknown: return "暂时无法判断"
-        }
-    }
-
-    private var reflection: String {
-        switch echo {
-        case .udp: "UDP 回环通过"
-        case .tcp: "TCP 回环通过"
-        case .noEcho: "未收到有效回环"
-        case .noPath: "未发现对应的 VPN 路径"
-        case nil: "正在检查…"
-        }
-    }
 
     private var control: String {
         if model.readyToStream { return "画面和触控已就绪" }
@@ -105,7 +83,7 @@ struct NetworkDiagnosticsView: View {
             return
         }
         Task { @MainActor in
-            guard phase == .active, !running, !opening, await model.savePeer(input) else {
+            guard phase == .active, !running, await model.savePeer(input) else {
                 peerMessage = "请等当前操作结束后再保存。"
                 return
             }
@@ -117,7 +95,7 @@ struct NetworkDiagnosticsView: View {
 
     private var routeSettings: some View {
         Section("使用当前网络") {
-            Text("可使用蜂窝数据或 Wi-Fi。无需切换 VPN 或寻找小火箭 2.2.94 的路由开关。请允许访问本地网络，开启开发者模式。")
+            Text("可使用蜂窝数据或 Wi-Fi。请允许访问本地网络，开启开发者模式。需要切换时返回“设置 → 本机 VPN”。")
             Text("若没有回环，Skydive 会尝试本机公布的配对服务。系统未公布服务或拒绝直连时，仅靠蜂窝数据或普通代理无法建立控制通道。")
             DisclosureGroup("其他 VPN 的回环地址") {
                 Text("仅当 VPN 明确提供本机回环时，才填写设备 IP。不要填隧道接口、代理节点或路由器地址。修改只保存在 Skydive 内。")
@@ -128,9 +106,9 @@ struct NetworkDiagnosticsView: View {
                     .textInputAutocapitalization(.never)
                     .disabled(!model.canEditPeer)
                 Button("保存并检测") { save(peer) }
-                    .disabled(!model.canEditPeer || running || opening || phase != .active)
+                    .disabled(!model.canEditPeer || running || phase != .active)
                 Button("恢复默认 10.7.0.1") { save(TunnelConfiguration.standard.deviceAddress) }
-                    .disabled(!model.canEditPeer || running || opening || phase != .active)
+                    .disabled(!model.canEditPeer || running || phase != .active)
                 if !model.canEditPeer { Text("结束手机控制后可修改。").font(.footnote) }
                 if !peerMessage.isEmpty { Text(peerMessage).font(.footnote) }
             }
@@ -141,15 +119,15 @@ struct NetworkDiagnosticsView: View {
         Form {
             Section {
                 LabeledContent("可用网络", value: network.label)
-                LabeledContent("ChatGPT", value: internet)
-                LabeledContent("外部 VPN 回环", value: reflection)
+                LabeledContent("ChatGPT", value: model.checkingVPN ? "正在检查…" : model.chatGPTReachability.label)
+                LabeledContent("本机 VPN 回环", value: echo?.label ?? "正在检查…")
                 LabeledContent("Bonjour 浏览", value: bonjour)
             } header: { Text("网络探测") } footer: {
                 Text("可用网络只反映接口状态。HTTPS 探测不发送账号或配对信息，网站可达不代表语音可用。重新连接还会查询本机注册的服务，最终以原生验证为准。")
             }
             Section("手机控制") {
                 if model.discoveryActive || model.hasSession || model.pairing {
-                    LabeledContent("尝试路径", value: model.routeMode == .direct ? "本机直连" : "外部 VPN 回环")
+                    LabeledContent("尝试路径", value: model.routeMode == .direct ? "本机直连" : "本机 VPN 回环")
                 }
                 if model.pathUnavailable { Text("当前系统网络路径不可用，恢复后会重新检查。") }
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -181,17 +159,10 @@ struct NetworkDiagnosticsView: View {
             routeSettings
             Section {
                 Button("重新检测") { run += 1 }
-                    .disabled(running || opening || model.checkingVPN || phase != .active)
-                if ShadowrocketConnection.canOfferManualStart && !model.hasSession &&
-                    !model.pairing && !model.connecting && !model.discoveryActive {
-                    Button("手动打开小火箭") { opening = true }
-                        .disabled(running || opening || phase != .active)
-                }
-                if !handoffMessage.isEmpty { Text(handoffMessage).font(.footnote) }
+                    .disabled(running || model.checkingVPN || phase != .active)
             }
         }
         .navigationTitle("网络诊断")
-        .inlineVPNChoice(choice)
         .onAppear { peer = model.vpnPeer }
         .task(id: run) {
             running = true
@@ -217,23 +188,6 @@ struct NetworkDiagnosticsView: View {
             await model.refreshRouteDiagnostics()
             guard !Task.isCancelled else { return }
             bonjour = browser.denied ? "本地网络权限受限" : (browser.serviceVisible ? "发现配对服务" : "暂未发现服务")
-        }
-        .task(id: opening) {
-            guard opening else { return }
-            defer { opening = false }
-            guard await choice.confirm(), !Task.isCancelled, phase == .active,
-                  ShadowrocketConnection.canOfferManualStart, !model.hasSession, !model.pairing,
-                  !model.connecting, !model.discoveryActive else { return }
-            do {
-                try model.localConnection.useDeviceAddress(model.vpnPeer)
-                try await model.localConnection.connect(confirmSwitch: { false })
-                handoffMessage = "回环已验证，请返回手机控制。"
-                run += 1
-            } catch is CancellationError {
-                handoffMessage = "已保留当前连接。"
-            } catch {
-                handoffMessage = "未确认本地回环，仍可从手机控制尝试直连。"
-            }
         }
     }
 }

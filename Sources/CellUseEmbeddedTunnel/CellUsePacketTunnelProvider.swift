@@ -1,5 +1,7 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 #if os(iOS)
 import Foundation
+import CellUseTunnel
 @preconcurrency import NetworkExtension
 import Darwin
 

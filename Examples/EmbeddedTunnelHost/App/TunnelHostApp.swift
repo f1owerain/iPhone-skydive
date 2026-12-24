@@ -1,4 +1,6 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import SwiftUI
+import CellUseEmbeddedTunnel
 import CellUseTunnel
 
 @main

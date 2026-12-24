@@ -1,3 +1,4 @@
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 name: EmbeddedTunnelHost
 options:
   deploymentTarget:
@@ -21,6 +22,8 @@ targets:
     dependencies:
       - package: CellUse
         product: CellUseTunnel
+      - package: CellUse
+        product: CellUseEmbeddedTunnel
       - target: CellUseTunnelExtension
         embed: true
     settings:
@@ -40,6 +43,8 @@ targets:
     dependencies:
       - package: CellUse
         product: CellUseTunnel
+      - package: CellUse
+        product: CellUseEmbeddedTunnel
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CELL_USE_BUNDLE_ID).tunnel

@@ -1,5 +1,7 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 #if os(iOS)
 import Foundation
+import CellUseTunnel
 import Darwin
 @preconcurrency import NetworkExtension
 
@@ -26,10 +28,45 @@ public final class CellUseTunnelController {
         return manager?.connection.status ?? .invalid
     }
 
+    private func findProfile() async throws -> NETunnelProviderManager? {
+        let saved = try await NETunnelProviderManager.loadAllFromPreferences()
+        try checkCancellation()
+        let matches = saved.filter {
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+                == providerBundleIdentifier
+        }
+        guard matches.count <= 1 else { throw TunnelError.invalidConfiguration }
+        return matches.first
+    }
+
+    /// An independently signed variant can restart while its profile is still up.
+    /// Only the matching provider is ever offered for Stop. No preference writes.
+    public func refreshOwnStatus() async throws -> NEVPNStatus {
+        guard !busy else { throw TunnelError.operationInProgress }
+        guard !providerBundleIdentifier.isEmpty else { throw TunnelError.invalidConfiguration }
+        busy = true
+        cancelled = false
+        defer { busy = false }
+        manager = try await findProfile()
+        return manager?.connection.status ?? .invalid
+    }
+
+    public func stopOwnProfile() throws {
+        guard !busy, let manager,
+              let proto = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              proto.providerBundleIdentifier == providerBundleIdentifier,
+              (try? TunnelConfiguration(providerValues: proto.providerConfiguration)) == .standard,
+              !manager.isOnDemandEnabled,
+              [.connected, .reasserting, .connecting].contains(manager.connection.status)
+        else { throw TunnelError.configurationInUse }
+        manager.connection.stopVPNTunnel()
+    }
+
     /// Saves the profile (iOS can ask for consent), starts it, and waits for connected.
     /// The timeout covers tunnel startup, not time spent in the system consent dialog.
     public func connect(configuration: TunnelConfiguration = .standard,
                         displayName: String = "cell-use local connection",
+                        eligible: @MainActor () -> Bool = { true },
                         confirmSwitch: @MainActor () async -> Bool = { false }) async throws {
         guard !busy else { throw TunnelError.operationInProgress }
         guard !providerBundleIdentifier.isEmpty else { throw TunnelError.invalidConfiguration }
@@ -38,14 +75,7 @@ public final class CellUseTunnelController {
         defer { busy = false }
 
         sharedRoute = nil
-        let saved = try await NETunnelProviderManager.loadAllFromPreferences()
-        try checkCancellation()
-        let matches = saved.filter {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
-                == providerBundleIdentifier
-        }
-        guard matches.count <= 1 else { throw TunnelError.invalidConfiguration }
-        let manager = matches.first ?? NETunnelProviderManager()
+        let manager = try await findProfile() ?? NETunnelProviderManager()
         self.manager = manager
         // A previous connection can still be stopping when the host retries.
         // Wait for that same profile rather than asking the user to retry again.
@@ -74,7 +104,7 @@ public final class CellUseTunnelController {
             confirm: confirmSwitch
         ) else { return }
         try checkCancellation()
-        guard approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
+        guard eligible(), approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
         let tunnel = NETunnelProviderProtocol()
         tunnel.providerBundleIdentifier = providerBundleIdentifier
         tunnel.serverAddress = configuration.deviceAddress
@@ -90,7 +120,15 @@ public final class CellUseTunnelController {
         try await manager.loadFromPreferences()
         try checkCancellation()
         // iOS can spend an arbitrary time in the profile permission dialog.
-        guard approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
+        guard eligible(), approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
+        guard manager.isEnabled, !manager.isOnDemandEnabled,
+              let saved = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              saved.providerBundleIdentifier == providerBundleIdentifier,
+              (try? TunnelConfiguration(providerValues: saved.providerConfiguration)) == configuration
+        else { throw TunnelError.configurationInUse }
+        if try await reuseOwnProfile(manager, matching: configuration) { return }
+        try checkCancellation()
+        guard eligible(), approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
         try manager.connection.startVPNTunnel()
         manualStartGeneration &+= 1
         do {

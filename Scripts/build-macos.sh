@@ -2,6 +2,11 @@
 # Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+variant=${1:-personal}
+case "$variant" in
+  personal|embedded|both) ;;
+  *) echo "Usage: bash Scripts/build-macos.sh [personal|embedded|both]" >&2; exit 2 ;;
+esac
 if [[ "$(uname -s)" != Darwin ]]; then
   echo "The iOS app build requires macOS and Xcode 27." >&2
   exit 1
@@ -30,14 +35,30 @@ export RUSTUP_TOOLCHAIN=1.95.0
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim
 bash Scripts/build-glide-pairing.sh
-xcodegen generate --spec project.yml
-xcodebuild -resolvePackageDependencies -project CellUseDemo.xcodeproj -scheme CellUseDemo
-# This compiles the actual device target without importing any signing credentials.
-xcodebuild -project CellUseDemo.xcodeproj -scheme CellUseDemo \
-  -skipMacroValidation \
-  -configuration Release -destination 'generic/platform=iOS' \
-  -derivedDataPath .build/DerivedData CODE_SIGNING_ALLOWED=NO build
-echo 'Unsigned device app: .build/DerivedData/Build/Products/Release-iphoneos/CellUseDemo.app'
-python3 Scripts/package-unsigned.py
-python3 Scripts/check-shadowrocket.py .build/cell-use-demo-unsigned.ipa
-echo 'Use the verified unsigned IPA with a local Apple signing tool. No credentials are needed for this build.'
+# Reuse Rust artifacts and the resolved dependency graph across both variants.
+build_device_app() {
+  local spec="$1"
+  xcodegen generate --spec "$spec"
+  xcodebuild -resolvePackageDependencies -project CellUseDemo.xcodeproj -scheme CellUseDemo \
+    -derivedDataPath .build/DerivedData
+  xcodebuild -project CellUseDemo.xcodeproj -scheme CellUseDemo \
+    -skipMacroValidation -configuration Release -destination 'generic/platform=iOS' \
+    -derivedDataPath .build/DerivedData CODE_SIGNING_ALLOWED=NO build
+  python3 Scripts/package-unsigned.py
+}
+if [[ "$variant" != embedded ]]; then
+  build_device_app project.yml
+  python3 Scripts/check-shadowrocket.py .build/cell-use-demo-unsigned.ipa
+  if [[ "$variant" == both ]]; then
+    mv .build/cell-use-demo-unsigned.ipa .build/personal-unsigned.ipa
+  fi
+fi
+if [[ "$variant" != personal ]]; then
+  build_device_app project-vpn.yml
+  python3 Scripts/check-shadowrocket.py .build/cell-use-demo-unsigned.ipa --embedded
+  mv .build/cell-use-demo-unsigned.ipa .build/embedded-unsigned.ipa
+  if [[ "$variant" == both ]]; then
+    mv .build/personal-unsigned.ipa .build/cell-use-demo-unsigned.ipa
+  fi
+fi
+echo "Unsigned IPA verification complete. Packet Tunnel requires eligible signing on both host and extension."

@@ -27,12 +27,12 @@ public struct TunnelConfiguration: Equatable, Sendable {
         return address
     }
 
-    var providerValues: [String: String] {
+    package var providerValues: [String: String] {
         ["cellUseTunnelVersion": "1", "interfaceAddress": interfaceAddress,
          "deviceAddress": deviceAddress]
     }
 
-    init(providerValues: [String: Any]?) throws {
+    package init(providerValues: [String: Any]?) throws {
         guard let values = providerValues,
               values["cellUseTunnelVersion"] as? String == "1",
               let local = values["interfaceAddress"] as? String,

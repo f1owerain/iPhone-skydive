@@ -27,8 +27,8 @@ enum PhoneSetupRecovery: String {
     var guidance: String {
         switch self {
         case .none: ""
-        case .vpn: "请保留当前 VPN，允许访问本地网络。可前往“设置 → 网络诊断”查看两个通道。"
-        case .verification: "Skydive 找到了这台 iPhone，但无法验证连接。请保持手机解锁和网络畅通，使用已保存的配对重新连接。"
+        case .vpn: "请允许访问本地网络，在“设置 → 本机 VPN”检查本机回环与外网，再重新连接。"
+        case .verification: "本机控制尚未通过验证。请保留配对，在“设置 → 本机 VPN”检查回环，然后重新连接。"
         case .pairAgain: "这台 iPhone 拒绝了已保存的配对。请在开发者模式中重新配对。"
         }
     }
@@ -408,7 +408,7 @@ struct PhoneSetup: View {
                 if model.routeMode == .direct {
                     item("iphone.radiowaves.left.and.right","本机直连已验证","通过本机配对服务连接，没有切换当前 VPN。")
                 } else if model.localConnection.usingExistingRoute {
-                    item("shield.lefthalf.filled","本地路由验证通过","断开手机控制后，VPN 仍会保持连接。")
+                    item("shield.lefthalf.filled","本地路由验证通过","结束手机控制不会自动切换 VPN。切回小火箭前请先结束控制。")
                 }
                 item("checkmark.circle.fill","屏幕已连接","Skydive 已能在本机查看这台 iPhone 的画面。")
                 item("hand.tap.fill","触控已就绪","实时会话期间可返回 Skydive 结束会话。")
@@ -555,9 +555,7 @@ struct PhoneSetup: View {
             } else {
                 if openSettings { appSettingsButton }
                 if phoneCheck == .discovery && connectionSource == .saved && !retryPair {
-                    Button("重新配对") {
-                        begin(forcePair:true)
-                    }.frame(minHeight:44)
+                    Button("返回检查本机 VPN") { dismiss() }.frame(minHeight:44)
                 }
                 primary(retryPair ? (connectionSource == .saved ? "重新配对" : "重试配对") : "重试") {
                     begin(forcePair:retryPair)

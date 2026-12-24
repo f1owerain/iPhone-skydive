@@ -1,0 +1,38 @@
+# Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
+# Opt-in product. The base project stays usable with a Personal Team.
+include:
+  - project.yml
+targets:
+  GlideTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Templates/EmbeddedTunnel/PacketTunnelProvider.swift
+    configFiles:
+      Debug: Config/Project.xcconfig
+      Release: Config/Project.xcconfig
+    dependencies:
+      - package: CellUse
+        product: CellUseTunnel
+      - package: CellUse
+        product: CellUseEmbeddedTunnel
+    settings:
+      base:
+        INFOPLIST_FILE: Templates/EmbeddedTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Tunnel.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_ID).tunnel
+        DEVELOPMENT_TEAM: $(PROBE_TEAM)
+        CODE_SIGN_STYLE: Automatic
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+  CellUseDemo:
+    dependencies:
+      - package: CellUse
+        product: CellUseEmbeddedTunnel
+      - target: GlideTunnel
+        embed: true
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) SKYDIVE_EMBEDDED_VPN"
+        CODE_SIGN_ENTITLEMENTS: Templates/EmbeddedTunnel/Host.entitlements

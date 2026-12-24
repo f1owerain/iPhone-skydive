@@ -21,6 +21,8 @@ enum ShadowrocketHandoff {
         }
     }
 
+    static let startURL = URL(string: "shadowrocket://connect")!
+
     static func connect(
         candidates: @MainActor () throws -> Set<UInt32>,
         confirm: @MainActor () async -> Bool,
@@ -38,8 +40,7 @@ enum ShadowrocketHandoff {
         try Task.checkCancellation()
         guard active() else { throw CancellationError() }
         guard approval.permits(try candidates()) else { throw TunnelError.configurationInUse }
-        let url = URL(string: "shadowrocket://connect")!
-        let accepted = await open(url)
+        let accepted = await open(startURL)
         try Task.checkCancellation()
         guard accepted else { throw Failure.unavailable }
 
@@ -132,8 +133,23 @@ public final class ShadowrocketConnection {
         return { verified != nil && ExistingLocalRoute.current(peer: address) == verified }
     }
 
-    public static var canOfferManualStart: Bool {
-        (try? ExistingLocalRoute.activeTunnels().isEmpty) == true
+    /// Capture before displaying the warning. A new VPN requires a new decision.
+    public static func switchContext() throws -> VPNChangeContext {
+        VPNChangeContext(indices: try ExistingLocalRoute.activeTunnels())
+    }
+
+    /// Returning to the internet proxy is a different operation from connecting
+    /// phone control. Neither an open URL nor an HTTPS reply proves an echo.
+    public func openInternetProxy(afterConfirmation context: VPNChangeContext) async throws {
+        guard !busy else { throw TunnelError.operationInProgress }
+        try Task.checkCancellation()
+        guard active(), context.permits(try ExistingLocalRoute.activeTunnels()) else {
+            throw TunnelError.configurationInUse
+        }
+        busy = true
+        defer { busy = false }
+        route = nil
+        guard await open(ShadowrocketHandoff.startURL) else { throw ShadowrocketHandoff.Failure.unavailable }
     }
 
     public static func inspectRoute(peer: String = TunnelConfiguration.standard.deviceAddress) async -> LocalRouteProbe {

@@ -87,6 +87,7 @@ public actor RouteDiagnostics {
         guard discoveryID == self.discoveryID, !Task.isCancelled else { return false }
         let key = request.target.deviceID.rawValue
         let endpoint = request.service.endpoint
+        verified[key] = nil
         var count = attempts[key] ?? Attempts()
         count.total += 1
         if direct {
@@ -99,14 +100,24 @@ public actor RouteDiagnostics {
         return true
     }
 
-    fileprivate func authenticated(_ request: NativeRemoteSessionRequest, direct: Bool,
+    fileprivate func acceptsVerifiedService(_ request: NativeRemoteSessionRequest, discoveryID: UUID?) -> Bool {
+        guard discoveryID == self.discoveryID, !Task.isCancelled else { return false }
+        let service = request.service
+        guard let pin = verified[request.target.deviceID.rawValue],
+              pin.service == service.identifier, pin.tags == service.authTags,
+              pin.endpoint == service.endpoint else {
+            value.checkpoint = .endpointChanged
+            return false
+        }
+        return true
+    }
+
+    fileprivate func authenticated(_ request: NativeRemoteSessionRequest,
                                     discoveryID: UUID?, nonstandard: Bool) -> Bool {
         guard discoveryID == self.discoveryID, !Task.isCancelled else { return false }
         let key = request.target.deviceID.rawValue
-        if direct {
-            let service = request.service
-            verified[key] = Selection(service: service.identifier, tags: service.authTags, endpoint: service.endpoint)
-        }
+        let service = request.service
+        verified[key] = Selection(service: service.identifier, tags: service.authTags, endpoint: service.endpoint)
         attempts[key]?.successes += 1
         record("verify", "succeeded", target: key, discoveryID: discoveryID,
                nonstandardAdvertisedPort: nonstandard)
@@ -316,7 +327,7 @@ public enum RoutedNativeClient {
                         // authenticate sequentially, never race two identities.
                         continue
                     }
-                    guard await diagnostics.authenticated(routed, direct: direct,
+                    guard await diagnostics.authenticated(routed,
                         discoveryID: discoveryID, nonstandard: nonstandard) else { throw stale }
                     return
                 }
@@ -343,6 +354,15 @@ public enum RoutedNativeClient {
                 target: original.target.deviceID.rawValue, discoveryID: discoveryID)
             throw failure
         }
-        return try request(original, route: route, selected: selected)
+        let routed = try request(original, route: route, selected: selected)
+        // The peer address can be identical for unrelated services. Bind the
+        // opening request to the identity, tags and port verified by this browser.
+        if opening && !direct {
+            guard await diagnostics.acceptsVerifiedService(routed, discoveryID: discoveryID),
+                  check(route) == .tunnel, !Task.isCancelled else {
+                throw NativeSessionFailure(code: "invalid_argument", stage: "native_boundary", retryable: false)
+            }
+        }
+        return routed
     }
 }

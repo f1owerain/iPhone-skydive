@@ -1,0 +1,272 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
+import CellUseTunnel
+import NetworkExtension
+import SwiftUI
+import UIKit
+
+extension LocalRouteProbe {
+    var label: String {
+        switch self {
+        case .udp: "UDP 回环通过"
+        case .tcp: "TCP 回环通过"
+        case .noEcho: "未收到有效回环"
+        case .noPath: "未发现对应的 VPN 路径"
+        }
+    }
+    var verified: Bool { self == .udp || self == .tcp }
+}
+
+extension ChatGPTReachability.Result {
+    var label: String {
+        switch self {
+        case .reachable: "HTTPS 可达"
+        case .unreachable: "两次连接失败"
+        case .unknown: "暂时无法判断"
+        }
+    }
+}
+
+/// The only VPN switch controls in the production app. A foreground refresh
+/// reads network state. It never grants consent or starts the packet tunnel.
+@MainActor
+struct LocalVPNView: View {
+    let model: ProbeModel
+    let allowSetup: Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var pending: Request?
+    @State private var operation: Task<Void, Never>?
+    @State private var refresh = 0
+    @State private var checking = false
+    @State private var echo: LocalRouteProbe?
+    @State private var path = CellularStartup.Path.unknown
+    @State private var message = ""
+    @State private var setup = false
+    #if SKYDIVE_EMBEDDED_VPN
+    @State private var ownStatus: NEVPNStatus?
+    #endif
+
+    private enum Action {
+        case internet
+        #if SKYDIVE_EMBEDDED_VPN
+        case start, stop
+        #endif
+
+        var title: String {
+            switch self {
+            case .internet: "切回小火箭"
+            #if SKYDIVE_EMBEDDED_VPN
+            case .start: "启动内置 VPN"
+            case .stop: "停止内置 VPN"
+            #endif
+            }
+        }
+
+        var warning: String {
+            switch self {
+            case .internet: "将请求小火箭连接外网代理，当前本机 VPN 可能断开。手机控制需要重新验证。"
+            #if SKYDIVE_EMBEDDED_VPN
+            case .start: "系统可能断开小火箭。内置 VPN 仅回送本机控制流量，不代理 ChatGPT。切换后请重新确认外网可用。"
+            case .stop: "只停止这个版本的 Skydive 本机 VPN。需要代理时，请再手动切回小火箭。"
+            #endif
+            }
+        }
+    }
+
+    private struct Request: Identifiable {
+        let id = UUID()
+        let action: Action
+        let context: VPNChangeContext
+    }
+
+    private var idle: Bool { operation == nil && !checking && phase == .active && !setup }
+    private var standardPeer: Bool { model.vpnPeer == TunnelConfiguration.standard.deviceAddress }
+
+    private func request(_ action: Action) {
+        guard idle, model.canEditPeer, pending == nil else { return }
+        do {
+            pending = Request(action: action, context: try ShadowrocketConnection.switchContext())
+        } catch {
+            message = "无法确认当前 VPN 路径。请稍后重新检查。"
+        }
+    }
+
+    private func perform(_ request: Request) {
+        guard idle, model.canEditPeer else { return }
+        message = ""
+        operation = Task { @MainActor in
+            defer {
+                operation = nil
+                refresh += 1
+            }
+            do {
+                try Task.checkCancellation()
+                guard request.context.stillValid else { throw TunnelError.configurationInUse }
+                try await model.beginVPNChange()
+                defer { model.endVPNChange() }
+                @MainActor func eligible() -> Bool {
+                    !Task.isCancelled && UIApplication.shared.applicationState == .active &&
+                        !model.backgrounded && !model.hasSession && request.context.stillValid
+                }
+                guard eligible() else { throw TunnelError.configurationInUse }
+                switch request.action {
+                case .internet:
+                    try await model.localConnection.openInternetProxy(afterConfirmation: request.context)
+                    message = "已请求打开小火箭。请确认连接状态，再查看下方的 HTTPS 检测。"
+                #if SKYDIVE_EMBEDDED_VPN
+                case .start:
+                    guard standardPeer else { throw TunnelError.invalidConfiguration }
+                    try await model.embeddedVPN.connect(displayName: "Skydive 本机连接",
+                        eligible: { eligible() }, confirmSwitch: { eligible() })
+                    message = model.embeddedVPN.usingExistingRoute
+                        ? "发现可复用的回环，已保留原 VPN。"
+                        : "内置 VPN 已连接。仍需检验回环、原生配对和画面。"
+                case .stop:
+                    _ = try await model.embeddedVPN.refreshOwnStatus()
+                    guard eligible() else { throw TunnelError.configurationInUse }
+                    try model.embeddedVPN.stopOwnProfile()
+                    message = "已请求停止内置 VPN。"
+                #endif
+                }
+                try await Task.sleep(for: .milliseconds(400))
+            } catch is CancellationError {
+                message = "操作已取消。请核对系统 VPN 状态。"
+            } catch let error as TunnelError {
+                message = error.localizedDescription
+            } catch {
+                #if SKYDIVE_EMBEDDED_VPN
+                message = request.action == .internet ? "请手动打开小火箭。" :
+                    "系统未完成 VPN 操作。请检查是否批准配置，以及主应用和扩展的网络扩展签名权限。"
+                #else
+                message = "请手动打开小火箭并确认连接。"
+                #endif
+            }
+        }
+    }
+
+    private func inspect() async {
+        guard phase == .active, operation == nil, !setup else { return }
+        checking = true
+        echo = nil
+        defer { checking = false }
+        model.checkVPNReachability()
+        async let interfaces = CellularStartup.Path.sample()
+        #if SKYDIVE_EMBEDDED_VPN
+        let status = try? await model.embeddedVPN.refreshOwnStatus()
+        guard !Task.isCancelled else { return }
+        ownStatus = status
+        #endif
+        let peer = model.vpnPeer
+        let result = await ShadowrocketConnection.inspectRoute(peer: peer)
+        let available = await interfaces
+        guard !Task.isCancelled, phase == .active, peer == model.vpnPeer else { return }
+        path = available
+        echo = result
+    }
+
+    #if SKYDIVE_EMBEDDED_VPN
+    private var ownLabel: String {
+        switch ownStatus {
+        case .connected: "已连接"
+        case .connecting, .reasserting: "正在连接"
+        case .disconnecting: "正在断开"
+        case .disconnected: "已断开"
+        case .invalid: "尚未配置"
+        default: checking ? "正在检查…" : "读取失败，请检查签名"
+        }
+    }
+    #endif
+
+    private var localSection: some View {
+        Section("手机控制路径") {
+            #if SKYDIVE_EMBEDDED_VPN
+            LabeledContent("内置 VPN", value: ownLabel)
+            if ownStatus == .connected || ownStatus == .reasserting {
+                Button(Action.stop.title, role: .destructive) { request(.stop) }
+                    .disabled(!idle || !model.canEditPeer)
+            } else {
+                Button(Action.start.title) { request(.start) }
+                    .disabled(!idle || !model.canEditPeer || !standardPeer || ownStatus == .connecting || ownStatus == .disconnecting)
+            }
+            Text("需要主应用和扩展都具备 Packet Tunnel 权限。允许系统添加 VPN 配置后，只有发往 10.7.0.1 的本机流量会进入隧道。")
+            #else
+            Text("免费签名版").font(.headline)
+            Text("免费 Apple ID 无法签署 VPN 扩展。可先在上游 TestFlight 版的手机设置中授权本机 VPN，再返回本应用检测。开启它可能断开小火箭。")
+            Link("查看 SkyPhone AI 测试邀请", destination: URL(string: "https://testflight.apple.com/join/wYbNqWHp")!)
+            Text("上游版也显示为 Skydive。测试名额由上游决定。两个应用各自保存配对，不能互换。上游版只需提供回环，请勿同时控制手机。")
+                .font(.footnote).foregroundStyle(.secondary)
+            #endif
+            if !standardPeer {
+                Text("当前使用自定设备地址。若要使用标准本机 VPN，请在“网络诊断”恢复默认 10.7.0.1。")
+            }
+            if !model.canEditPeer {
+                Text("切换前请先结束共享和手机控制。").font(.footnote)
+            }
+            if model.hasSession && !model.testing && !model.connecting && !model.closing && !model.waitingForPhone {
+                Button("结束手机控制", role: .destructive) {
+                    operation = Task { @MainActor in
+                        await model.stop()
+                        operation = nil
+                        refresh += 1
+                    }
+                }.disabled(!idle)
+            }
+        }
+    }
+
+    private var checks: some View {
+        Section("分开检测") {
+            LabeledContent("网络", value: path.label)
+            LabeledContent("本机回环", value: echo?.label ?? "正在检查…")
+            LabeledContent("ChatGPT", value: model.checkingVPN ? "正在检查…" : model.chatGPTReachability.label)
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                LabeledContent("手机控制", value: model.readyToStream ? "画面和触控已就绪" : "尚未就绪")
+            }
+            Button("重新检测") { refresh += 1 }.disabled(!idle)
+            if echo?.verified == true {
+                Button("连接手机，暂不共享") { setup = true }
+                    .disabled(!idle || !allowSetup || !model.canEditPeer)
+                Text("回环通过后仍要验证配对。完成手机设置后，再用“测试手机控制”检查截图与轻点。")
+            } else if echo != nil {
+                Text("尚未收到本机回环。请确认已开启本机 VPN，等几秒再检测。仅发现 Bonjour 服务不足以控制手机。")
+            }
+            if model.chatGPTUnreachable {
+                Text("当前网络无法访问 ChatGPT。仍可单独测试手机控制。若上网依赖小火箭，切回后请重新检测两条路径。")
+            }
+        }
+    }
+
+    var body: some View {
+        Form {
+            if operation != nil { ProgressView("正在处理…") }
+            if !message.isEmpty { Section { Text(message) } }
+            localSection
+            checks
+            Section("只有蜂窝数据时") {
+                Text("先保持 5G 或 4G 开启。若回环已通过但已配对手机仍连接失败，可在控制中心暂时关闭蜂窝数据，保持本机 VPN，返回点“重新检测”后连接手机。")
+                Text("画面和触控就绪后，保持会话并恢复蜂窝数据。重新确认回环和 ChatGPT 均可用，再回主页手动开始共享。此方法仍需真机验证。")
+            }
+            Section("外网代理") {
+                Button(Action.internet.title) { request(.internet) }
+                    .disabled(!idle || !model.canEditPeer)
+                Text("小火箭和本机 VPN 通常不能在同一部 iPhone 上同时保持连接。切回小火箭可能失去手机控制。Skydive 不读取你的订阅或节点。")
+            }
+        }
+        .navigationTitle("本机 VPN")
+        .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(operation != nil)
+        .alert(item: $pending) { request in
+            Alert(title: Text(request.action.title + "？"), message: Text(request.action.warning),
+                  primaryButton: .destructive(Text("确认" + request.action.title)) { perform(request) },
+                  secondaryButton: .cancel(Text("取消")))
+        }
+        .sheet(isPresented: $setup, onDismiss: { refresh += 1 }) {
+            NavigationStack { PhoneSetup(model: model) }
+        }
+        .task(id: refresh) { await inspect() }
+        .onChange(of: phase) { _, next in
+            if next == .background { pending = nil }
+            if next == .active { refresh += 1 }
+        }
+        .onDisappear { pending = nil; operation?.cancel() }
+    }
+}

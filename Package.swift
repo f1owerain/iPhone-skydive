@@ -7,14 +7,14 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
         .library(name: "CellUse", targets: ["CellUse"]),
-        .library(name: "CellUseTunnel", targets: ["CellUseTunnel"])
+        .library(name: "CellUseTunnel", targets: ["CellUseTunnel"]),
+        .library(name: "CellUseEmbeddedTunnel", targets: ["CellUseEmbeddedTunnel"])
     ],
     targets: [
         .target(name: "CellUse"),
-        // The trial uses only an existing external route and the Shadowrocket URL.
-        .target(name: "CellUseTunnel", exclude: [
-            "CellUsePacketTunnelProvider.swift", "CellUseTunnelController.swift"
-        ]),
+        // Personal Team builds link only the passive route client.
+        .target(name: "CellUseTunnel"),
+        .target(name: "CellUseEmbeddedTunnel", dependencies: ["CellUseTunnel"]),
         .testTarget(name: "CellUseTests", dependencies: ["CellUse"]),
         .testTarget(name: "CellUseTunnelTests", dependencies: ["CellUseTunnel"])
     ]

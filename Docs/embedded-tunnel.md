@@ -1,4 +1,11 @@
+<!-- Modified by f1owerain for iPhone-skydive. See CHANGELOG.md. -->
 # Embed the connection in your app
+
+For this community fork, use `bash Scripts/build-macos.sh embedded` and sign the
+app and GlideTunnel with Packet Tunnel profiles. In a custom project link both
+`CellUseEmbeddedTunnel` and `CellUseTunnel`. The Personal variant uses only
+the latter and cannot manage a VPN profile. The original SDK setup below
+describes the upstream distribution.
 
 Ship your app, agent, cell-use runtime and local tunnel in one installation.
 `CellUseTunnel` provides the host controller and packet-tunnel provider. The
@@ -39,6 +46,7 @@ Retain a controller for the lifetime of your connection:
 
 ```swift
 import CellUseTunnel
+import CellUseEmbeddedTunnel
 
 // On MainActor, e.g. as a property of your host coordinator:
 let tunnel = CellUseTunnelController(

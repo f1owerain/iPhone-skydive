@@ -3,7 +3,7 @@
 
 ## 本地构建
 
-在 Apple 芯片 Mac 上使用 Xcode 27、iOS 27 SDK、Python 3、Git、XcodeGen、ripgrep、Rustup 和 Cargo。在仓库根目录先执行 python3 Scripts/codex-preflight.py，再执行 bash Scripts/build-macos.sh。脚本会准备依赖并校验未签名的真机安装包。构建时无需 Apple 签名证书。
+在 Apple 芯片 Mac 上使用 Xcode 27、iOS 27 SDK、Python 3、Git、XcodeGen、ripgrep、Rustup 和 Cargo。在仓库根目录先执行 python3 Scripts/codex-preflight.py，再执行 `bash Scripts/build-macos.sh both`。使用 `personal`（默认）只生成免费签名版，`embedded` 只生成内置 VPN 版。内置版用 `project-vpn.yml` 在原工程上增加 GlideTunnel 和两份权限配置。脚本会准备依赖并校验未签名的真机安装包。构建时无需 Apple 签名证书。
 
 以下脚本供开发者在合适的环境中运行。
 
@@ -18,16 +18,16 @@
 
 ## 确认源码版本
 
-121 对应标签 `v0.30.0-121`。建议用全新目录构建。已有较早版本的原生依赖时，请保留该目录及本地改动，避免覆盖固定依赖。Linux 可执行 `bash Scripts/test-linux.sh` 和 `bash Scripts/test-cellular-restart.sh`。完整 iOS 应用仍需 Apple 芯片 Mac 和 Xcode。
+122 对应标签 `v0.30.0-122`。建议用全新目录构建。已有较早版本的原生依赖时，请保留该目录及本地改动，避免覆盖固定依赖。Linux 可执行 `bash Scripts/test-linux.sh` 和 `bash Scripts/test-cellular-restart.sh`。完整 iOS 应用仍需 Apple 芯片 Mac 和 Xcode。
 
 ## 使用 GitHub Actions
 
 1. 在自己的公开 Fork 中打开 Actions，根据提示启用工作流。
 2. 选择 Build Skydive in Simplified Chinese，点 Run workflow，选择 main 分支并勾选确认。工作流只使用标准 xcode-27 运行器，不会自动发布。
-3. 完成后从 Artifacts 下载 Skydive-zh-Hans-unsigned，解压检查未签名 IPA、SHA256SUMS 和 BUILD-INFO.txt。对照提交、Xcode 版本、SDK 及 Swift 版本确认来源。短期构建产物会过期，已发布的版本请在 Releases 中获取。
+3. 完成后从 Artifacts 下载 Skydive-zh-Hans-unsigned，解压检查 Personal 与 EmbeddedVPN 两个未签名 IPA、SHA256SUMS 和 BUILD-INFO.txt。对照提交、Xcode 版本、SDK 及 Swift 版本确认来源。短期构建产物会过期，已发布的版本请在 Releases 中获取。
 
 ## 发布检查
 
-确认主程序与实时活动扩展的版本一致。用 python3 Scripts/check-shadowrocket.py 后接安装包路径检查归档。保留许可证和依赖声明。只发布未签名 IPA 与对应的校验文件。勿上传个人签名包、描述文件、密钥、配对记录、开发者镜像、日志或账号资料。
+确认主程序与各扩展的版本一致。用 `python3 Scripts/check-shadowrocket.py <IPA路径>` 检查免费侧载版，检查内置 VPN 版时追加 `--embedded`。使用同一团队为主程序、实时活动和隧道分别签名。保留许可证和依赖声明。只发布未签名 IPA 与对应的校验文件。勿上传个人签名包、描述文件、密钥、配对记录、开发者镜像、日志或账号资料。
 
 真机仍需本地签名、配对与共享授权。构建通过无法验证不同账号的服务权限、实际网络、系统跳转和触控效果。

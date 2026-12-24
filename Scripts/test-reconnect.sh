@@ -197,6 +197,22 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
             precondition(early.localConnection.calls == 0 && early.localConnection.renewals == 0)
         }
         print("Direct verification before poll one, retryable transport and terminal failure checks passed")
+        for status in ["unreachable","timeout","transport","rejected","failed"] {
+            let f = ProbeModel()
+            f.localConnection.usingExistingRoute = true
+            f.discoveryActive = true
+            f.verificationResult = (1,status)
+            f.immediateResult = "succeeded"
+            do {
+                try await f.waitForPhone(f.devices[0])
+                precondition(!["rejected","failed"].contains(status) && f.restarts == 1 && f.connects == 1)
+            } catch let issue as DiscoveryIssue {
+                precondition(["rejected","failed"].contains(status) && f.restarts == 0 && f.connects == 0)
+                precondition(issue == (status == "rejected" ? .verificationRejected : .verificationFailed))
+            }
+            precondition(f.routeMode == .skyPhone && f.localConnection.renewals == 0 && f.localConnection.calls == 0)
+        }
+        print("Retained verified VPN on one transient retry and stopped immediately at identity failures")
         let stalled = ProbeModel()
         stalled.discoveryActive = true
         stalled.devices[0].reachability = .unavailable

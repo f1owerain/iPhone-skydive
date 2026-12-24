@@ -293,6 +293,29 @@ actor Recorder {
                 do { _ = try await client.makeRemoteSession(group); fatalError("stale or rejected") } catch {}
             }
         }
+        // With a real reflector, the same 0/1 Bonjour match can be checked
+        // using its actual port and credentials. Never accept a changed service.
+        let echoCalls = Recorder()
+        let echoLog = RouteDiagnostics(mode: .skyPhone)
+        let transport = NativeSessionClient(capabilities:1, makePairingSession:base.makePairingSession,
+            makeRemoteSession:{ r in await echoCalls.add(r); return 1 },
+            verifyRemotePairing:{ r in await echoCalls.add(r) })
+        let echo = RoutedNativeClient.wrap(transport, route:reflected, diagnostics:echoLog,
+            check:{ _ in .tunnel }, local:{ _,_ in false })
+        do { _ = try await echo.makeRemoteSession(request); fatalError("missing Pair Verify") } catch {}
+        try await echo.verifyRemotePairing(request)
+        for invalid in [updated, try merged([otherPort])] {
+            do { _ = try await echo.makeRemoteSession(invalid); fatalError("changed service or port") } catch {}
+        }
+        _ = try await echo.makeRemoteSession(request)
+        let reflectedHistory = await echoCalls.calls
+        precondition(reflectedHistory.count == 2)
+        precondition(reflectedHistory.allSatisfy { $0.service.endpoint.address == Data([10,7,0,1])
+                && $0.service.endpoint.port == 54821 && $0.service.authTags == request.service.authTags
+                && $0.target == request.target && $0.controller == request.controller })
+        _ = await echoLog.replaceDiscovery()
+        do { _ = try await echo.makeRemoteSession(request); fatalError("retired VPN browser") } catch {}
+        print("VPN 0/1 with verified reflection, service tags, port pinning and no stale session passed")
         print("No local candidate (0/1) and four initial handshake failures stay distinct and cannot open a session")
         print("Multiple Bonjour addresses, local filtering, same-port and identity pinning, bounded retry and privacy passed")
         precondition(!VPNRouteCheck.isOnThisDevice(Data([127,0,0,1]), scope:0))

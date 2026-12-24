@@ -1,5 +1,8 @@
 // Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import CellUseTunnel
+#if SKYDIVE_EMBEDDED_VPN
+import CellUseEmbeddedTunnel
+#endif
 import DeviceHubClient
 import DeviceHubCore
 import DeviceHubDiagnostics
@@ -38,6 +41,10 @@ import Vision
 
 @MainActor @Observable
 final class ProbeModel {
+    #if SKYDIVE_EMBEDDED_VPN
+    @ObservationIgnored let embeddedVPN = CellUseTunnelController(
+        providerBundleIdentifier: Bundle.main.bundleIdentifier.map { $0 + ".tunnel" } ?? "")
+    #endif
     @ObservationIgnored let localConnection = ShadowrocketConnection(
         active: { UIApplication.shared.applicationState == .active },
         open: { url in
@@ -65,7 +72,7 @@ final class ProbeModel {
     }
 
     var vpnRecoveryHint: String {
-        "两次尝试均无法连接 ChatGPT。请检查代理节点和网络。手机控制通道单独检测，无需断开现有 VPN。"
+        "两次尝试均无法连接 ChatGPT。本机 VPN 只提供手机控制。请在“设置 → 本机 VPN”分开检查回环与外网，切回小火箭可能中断控制。"
     }
 
     func clearVPNWarning() {
@@ -526,6 +533,27 @@ final class ProbeModel {
     var canEditPeer: Bool {
         !pairing && !connecting && !closing && !hasSession && !applyingRoute &&
             !waitingForPhone && !testing && !continuedWork.pending && !backgrounded
+    }
+
+    // Serialize a manual switch with discovery. A session, pairing, or in-flight
+    // check must be ended separately by the user before this can run.
+    func beginVPNChange() async throws {
+        guard canEditPeer, UIApplication.shared.applicationState == .active else {
+            throw TunnelError.operationInProgress
+        }
+        applyingRoute = true
+        if discoveryActive || initialized { await stop() }
+        guard !Task.isCancelled, !backgrounded, UIApplication.shared.applicationState == .active,
+              !hasSession, !pairing, !connecting, !waitingForPhone, !closing else {
+            applyingRoute = false
+            throw CancellationError()
+        }
+        localConnection.disconnect()
+        clearVPNWarning()
+    }
+
+    func endVPNChange() {
+        applyingRoute = false
     }
 
     // Replace only our discovery client. Leave the VPN and the pairing vault alone.
