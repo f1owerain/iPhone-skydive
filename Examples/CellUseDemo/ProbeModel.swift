@@ -72,7 +72,7 @@ final class ProbeModel {
     }
 
     var vpnRecoveryHint: String {
-        "两次尝试均无法连接 ChatGPT。本机 VPN 只提供手机控制。请在“设置 → 本机 VPN”分开检查回环与外网，切回小火箭可能中断控制。"
+        "两次尝试均无法连接 ChatGPT。请在“设置 → 本机 VPN”分开检查回环与外网，并核对当前模式和节点。切回小火箭可能中断控制。"
     }
 
     func clearVPNWarning() {

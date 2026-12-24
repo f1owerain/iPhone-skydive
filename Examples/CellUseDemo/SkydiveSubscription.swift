@@ -235,7 +235,7 @@ enum SubscriptionImport {
     var link = ""
     var clash = true
     var selected = ""
-    private(set) var remember = true
+    private(set) var remember = !UserDefaults.standard.bool(forKey: "skydive.subscription.memoryOnly")
     private(set) var rules = Data("[]".utf8)
     private(set) var ruleCount = 0
     private(set) var skippedRules = 0
@@ -296,6 +296,7 @@ enum SubscriptionImport {
             if !value { try LocalSecrets.delete("subscription") }
             else if let node = active { try store(node) }
             remember = value
+            UserDefaults.standard.set(!value, forKey: "skydive.subscription.memoryOnly")
             notice = value ? "导入后保存在本机钥匙串。" : "已清除钥匙串中的订阅。关闭本页后需要重新导入。"
         } catch { notice = SubscriptionError.storage.localizedDescription }
     }

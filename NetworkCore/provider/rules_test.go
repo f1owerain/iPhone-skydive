@@ -44,6 +44,18 @@ FINAL,DIRECT`,
 		t.Fatal("unvalidated rules")
 	}
 }
+func TestNoAccidentalGlobalFallback(t *testing.T) {
+	data, _, skipped := profiles.Normalize([]string{"RULE-SET,cn,DIRECT", "MATCH,policy"})
+	p, e := compile(data)
+	if e != nil || skipped != 2 || p.choose("qq.com", netip.MustParseAddrPort("8.8.8.8:443"), "udp") != direct {
+		t.Fatal("proxy catch-all remained after discarding all provider conditions")
+	}
+	data, _, _ = profiles.Normalize([]string{"DOMAIN-SUFFIX,qq.com,policy", "MATCH,DIRECT"})
+	p, e = compile(data)
+	if e != nil || p.choose("qq.com", netip.MustParseAddrPort("223.5.5.5:443"), "tcp") != proxy {
+		t.Fatal("valid subscription override dropped")
+	}
+}
 func TestDomesticFallback(t *testing.T) {
 	p, e := compile([]byte("[]"))
 	if e != nil {

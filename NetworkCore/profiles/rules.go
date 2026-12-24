@@ -100,6 +100,11 @@ func Normalize(lines []string) ([]byte, int, int) {
 		accepted = append(accepted, s)
 		size += len(s) + 3
 	}
+	// A remote rule-set plus a sole proxy catch-all otherwise turns rule mode
+	// into a global proxy when the unsupported rule-set is dropped.
+	if skipped > 0 && len(accepted) == 1 && accepted[0] == "MATCH,PROXY" {
+		return []byte("[]"), 0, len(lines)
+	}
 	if len(accepted) == 0 {
 		return []byte("[]"), 0, skipped
 	}

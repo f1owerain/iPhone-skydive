@@ -114,7 +114,7 @@ def check_project():
             "Incomplete embedded target")
     require(all(t in overlay for t in ("SKYDIVE_PROXY_EXTENSION", "libSkyProxy.a", "libSkyProfiles.a")),
             "Embedded networking archive configuration missing")
-    require("InternetChoice = .rules" in panel and "book.launch(choice)" in panel
+    require("@ViewBuilder\n    private var modes" in panel and "InternetChoice = .rules" in panel and "book.launch(choice)" in panel
             and "request.launch" in panel and "if launch.scope == .local" in
             source("Sources/CellUseEmbeddedTunnel/CellUseTunnelController.swift"), "Missing manual rule selection")
     for name in ["Host", "Tunnel"]:

@@ -250,6 +250,7 @@ struct LocalVPNView: View {
         }
     }
 
+    @ViewBuilder
     private var modes: some View {
         Section("内置 VPN 和外网") {
             Picker("使用方式", selection: $choice) {
@@ -369,7 +370,7 @@ struct LocalVPNView: View {
                 Text("尚未收到本机回环。请确认已开启本机 VPN，等几秒再检测。仅发现 Bonjour 服务不足以控制手机。")
             }
             if model.chatGPTUnreachable {
-                Text("当前网络无法访问 ChatGPT。仍可单独测试手机控制。若上网依赖小火箭，切回后请重新检测两条路径。")
+                Text("当前网络无法访问 ChatGPT。仍可单独测试手机控制。请核对节点和 DNS，切换后重新检测两条路径。")
             }
         }
     }
