@@ -5,7 +5,7 @@
 
 用中文告诉 Skydive 想做什么，它会根据共享的 iPhone 画面尝试轻点、滑动、输入文字或打开应用。这个社区版本基于 [anandx/skydive-ios](https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469)，提供简体中文界面、本机连接与外部 VPN 支持、可编辑提示词和本地诊断日志。
 
-**[123 版与更新说明](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-123)**　·　[从源码构建](Docs/releasing.md)　·　[Windows 签名安装](Docs/Shadowrocket-安装说明.md)　·　[诊断日志](Docs/诊断日志.md)
+**[123 版与更新说明](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-123)**　·　[Windows 付费开发者签名工具](Tools/Windows123/README.md)　·　[从源码构建](Docs/releasing.md)　·　[Windows 签名安装](Docs/Shadowrocket-安装说明.md)　·　[诊断日志](Docs/诊断日志.md)
 
 > [!WARNING]
 > **免费 Apple ID 请选 Personal。** EmbeddedVPN 需要支持网络扩展的签名。内置 VPN 默认关闭，可手动选择[规则分流 TUN 与本机控制](Docs/规则隧道.md)，开启后可能断开小火箭。 可以在 Wi-Fi 或蜂窝数据下尝试连接。已有 Wi-Fi 初始握手中断和仅 5G 下无可用本机地址的失败反馈，两种情况都可能显示 `LINK-01`。目前无法保证与 Shadowrocket 2.2.94 或任意 VPN 共存。请保留已保存的配对，先查看[分阶段排查说明](Docs/诊断日志.md#link-01)。
