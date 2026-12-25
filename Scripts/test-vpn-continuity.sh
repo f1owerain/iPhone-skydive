@@ -27,6 +27,11 @@ import Foundation
     var recovery = PhoneSetupRecovery.verification
     var onTap: (() -> Void)?
     var target = 0
+    var lastCheck = "", followUps = 0, rejectFollowUp = false
+    func checkSwipeAndKeys() async throws {
+        followUps += 1
+        if rejectFollowUp { throw CancellationError() }
+    }
     var model: Fixture { self }
     var localConnection: Fixture { self }
     var vpnChoice: Fixture { self }
@@ -72,9 +77,20 @@ import Foundation
                 f.selfTapPassed = success
                 await f.check()
                 precondition(f.passed == success && f.stopped)
+                precondition(f.followUps == (success ? 1 : 0))
+                precondition(f.lastCheck == (success ? "三项通过" : "本次未通过"))
                 precondition(f.recovery == (success ? .none : .verification))
                 precondition(f.disconnected == (fresh && !success))
             }
+        }
+        for fresh in [true, false] {
+            let partial = Fixture()
+            partial.startsProfile = fresh
+            partial.selfTapPassed = true
+            partial.rejectFollowUp = true
+            await partial.check()
+            precondition(!partial.passed && partial.stopped && partial.disconnected == fresh)
+            precondition(partial.lastCheck == "轻点通过" && partial.followUps == 1)
         }
         for state in [PhoneSetupRecovery.none, .vpn, .pairAgain] {
             let f = Fixture()
@@ -93,7 +109,7 @@ import Foundation
             f.selfTapPassed = true
             f.onTap = { [unowned f] in change(f) }
             await f.check()
-            precondition(f.recovery == .verification)
+            precondition(f.recovery == .verification && !f.passed && f.followUps == 0)
         }
         let newer = Fixture()
         newer.selfTapPassed = true
@@ -235,7 +251,7 @@ swift "$tmp/offer.swift"
 python3 - <<'PY'
 from pathlib import Path
 home = Path("Examples/CellUseDemo/GlideHome.swift").read_text()
-panel = home.split('private struct PhoneTapCheck:',1)[1].split('private func check() async',1)[0]
+panel = home.split('struct PhoneTapCheck:',1)[1].split('private func check() async',1)[0]
 assert '@State private var running = false' in panel
 assert panel.count('running = true') == 1
 assert 'Button {' in panel.split('running = true')[0].split('VStack(spacing: 12)')[-1]

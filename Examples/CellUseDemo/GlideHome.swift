@@ -1542,10 +1542,15 @@ struct PhoneTapCheck: View {
             } else if model.selfTapPassed {
                 // A voluntary test can resolve the same phone's failed verification.
                 // Never dismiss a newer pairing or VPN request.
-                if recovery == .verification, let verificationPhone, lastPhone == verificationPhone,
-                   let testedSession, model.session?.id == testedSession,
-                   model.session?.device.id.rawValue == verificationPhone,
-                   model.challenge == challenge, phase == .active, !model.closing {
+                guard let testedSession, model.session?.id == testedSession,
+                      model.challenge == challenge, phase == .active, !model.closing else {
+                    throw CancellationError()
+                }
+                if recovery == .verification, let verificationPhone {
+                    guard lastPhone == verificationPhone,
+                          model.session?.device.id.rawValue == verificationPhone else {
+                        throw CancellationError()
+                    }
                     recovery = .none
                 }
                 lastCheck = "轻点通过"
