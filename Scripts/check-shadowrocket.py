@@ -98,6 +98,13 @@ def check_project():
     require("private var manualSwitch = false" in panel and "manualSwitch || action == .stop" in panel and
             "manualSwitch || request.action == .stop" in panel and "if manualSwitch { modes }" in panel,
             "Manual VPN controls must be locked on entry and confirmed again")
+    imports = source("Examples/CellUseDemo/SkydiveSubscription.swift")
+    single = imports.split("static func single(", 1)[-1].split("private static func parse(", 1)[0]
+    require("if checkNodes { nodeImport }" in panel and
+            'launch.rules = singleMode ? Data("[]".utf8) : rules' in imports and
+            "try parse(Data(value.utf8))" in single and "list.nodes.count == 1" in single and
+            not any(t in single for t in ("URLSession", "UIPasteboard", "LocalSecrets", "UserDefaults")),
+            "Single-node import must stay local and isolated from subscription rules")
     require("guard opening == .quick" in source("Examples/CellUseDemo/GlideLive.swift") and
             "case .unknown, .failed:" in source("Examples/CellUseDemo/GlideLive.swift"),
             "Missing launch gating or inconclusive check handling")

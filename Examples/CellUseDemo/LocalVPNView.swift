@@ -47,6 +47,7 @@ struct LocalVPNView: View {
     @State private var ownStatus: NEVPNStatus?
     @State private var book = SubscriptionBook()
     @State private var importing = false
+    @State private var checkNodes = false
     @AppStorage("skydive.internet.choice") private var choice: InternetChoice = .external
     @AppStorage("skydive.internet.lan") private var lan: InternetPolicy.LAN = .direct
     @AppStorage("skydive.internet.dns") private var dns: InternetPolicy.DNS = .cloudflare
@@ -117,7 +118,7 @@ struct LocalVPNView: View {
                 warning = choice.label + "\n" + choice.warning
                 if choice.needsNode { warning += "\n节点 · " + (book.active?.name ?? "") }
                 if choice == .rules {
-                    warning += "\n采用 \(importRules ? book.ruleCount : 0) 条订阅规则，未匹配时国内直连，其余走节点。"
+                    warning += "\n采用 \(importRules && !book.singleMode ? book.ruleCount : 0) 条订阅规则，未匹配时国内直连，其余走节点。"
                 }
                 if choice == .rules || choice == .global {
                     if lan == .proxy { warning += "\n注意，私网目标也会发给节点。" }
@@ -255,13 +256,18 @@ struct LocalVPNView: View {
         }
     }
 
+    private var nodeImport: some View {
+        SubscriptionSection(book: book, external: false, editing: editable,
+            downloading: importing, update: updateBook, cancel: { operation?.cancel() })
+    }
+
     @ViewBuilder
     private var modes: some View {
         Section("内置 VPN 和外网") {
             Picker("使用方式", selection: $choice) {
                 ForEach(InternetChoice.allCases) { option in Text(option.label).tag(option) }
             }.pickerStyle(.navigationLink).disabled(!editable)
-            if choice == .rules && !importRules {
+            if choice == .rules && (!importRules || book.singleMode) {
                 Text("ChatGPT 优先走节点。使用内置国内域名和 IP 表，国内直连，其他走所选节点。")
             } else { Text(choice.explanation) }
             if ownStatus == .connected, let scope = model.embeddedVPN.configuredScope {
@@ -269,12 +275,11 @@ struct LocalVPNView: View {
             }
         }
         if choice != .local && choice != .external {
-            SubscriptionSection(book: book, external: choice == .external, editing: editable,
-                downloading: importing, update: updateBook, cancel: { operation?.cancel() })
+            nodeImport
         }
         if choice == .rules || choice == .global {
             Section("虚拟网卡（TUN）") {
-                if choice == .rules {
+                if choice == .rules && !book.singleMode {
                     Toggle("优先使用订阅规则", isOn: $importRules)
                     Text("IP 归属和域名表均为离线估计。加密 DNS、隐藏域名或共用 IP 可能影响匹配。")
                 }
@@ -408,6 +413,15 @@ struct LocalVPNView: View {
             }
             #if SKYDIVE_EMBEDDED_VPN
             if manualSwitch { modes }
+            else {
+                Section {
+                    Button(checkNodes ? "收起节点导入" : "检查订阅或单节点（不切换 VPN）") {
+                        checkNodes.toggle()
+                    }.disabled(!idle || pending != nil)
+                    if checkNodes { Text("导入只检查配置格式。不会启动 VPN、连接节点或进行测速。") }
+                }
+                if checkNodes { nodeImport }
+            }
             #endif
             localSection
             #if SKYDIVE_EMBEDDED_VPN

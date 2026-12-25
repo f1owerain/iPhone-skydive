@@ -35,6 +35,7 @@ type Node struct {
 	Payload []byte `json:"payload"`
 }
 type List struct {
+	Failure      string `json:"failure,omitempty"`
 	Rules        []byte `json:"rules"`
 	RuleCount    int    `json:"ruleCount"`
 	SkippedRules int    `json:"skippedRules"`
@@ -110,10 +111,31 @@ func decode64(v string) []byte {
 	return nil
 }
 
+func rejectsTLS(r Map) bool {
+	for k, v := range r {
+		switch strings.ToLower(k) {
+		case "skip-cert-verify", "skipcertverify", "allowinsecure", "insecure", "allow-insecure", "tlsallowinsecure", "disable-sni":
+			if truth(strings.TrimSpace(text(v))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func transport(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "", "raw", "none":
+		return "tcp"
+	default:
+		return v
+	}
+}
+
 // An allow-list prevents a subscription from supplying extra listeners, scripts,
 // custom trust roots, file paths, DNS servers, external providers or routing rules.
 func Clean(r Map) Map {
-	kind := strings.ToLower(text(r["type"]))
+	kind := strings.ToLower(strings.TrimSpace(text(r["type"])))
 	if kind == "hy2" {
 		kind = "hysteria2"
 	}
@@ -122,10 +144,8 @@ func Clean(r Map) Map {
 	if port < 1 || port > 65535 || !validServer(server) {
 		return nil
 	}
-	for _, k := range []string{"skip-cert-verify", "allowInsecure", "insecure", "allow-insecure", "disable-sni"} {
-		if truth(r[k]) {
-			return nil
-		}
+	if rejectsTLS(r) {
+		return nil
 	}
 	for _, k := range []string{"plugin", "plugin-opts", "dialer-proxy", "certificate", "private-key", "ech-opts", "smux", "ports", "shadow-tls-opts", "shadowtls-opts"} {
 		if v := r[k]; v != nil && text(v) != "false" && v != "" {
@@ -245,7 +265,7 @@ func Clean(r Map) Map {
 		return nil
 	}
 	if kind == "vless" || kind == "vmess" || kind == "trojan" {
-		n := first(text(r["network"]), "tcp")
+		n := transport(text(r["network"]))
 		p["network"] = n
 		switch n {
 		case "tcp":
@@ -311,8 +331,8 @@ func uri(line string) Map {
 		var v Map
 		if json.Unmarshal(decode64(strings.Split(body, "#")[0]), &v) == nil {
 			network := first(text(v["net"]), "tcp")
-			if truth(v["allowInsecure"]) || truth(v["skip-cert-verify"]) || truth(v["insecure"]) {
-				return nil
+			if rejectsTLS(v) {
+				return Map{"skip-cert-verify": true}
 			}
 			return Map{"type": "vmess", "name": v["ps"], "server": v["add"], "port": v["port"], "uuid": v["id"], "alterId": v["aid"], "cipher": v["scy"], "tls": v["tls"], "servername": first(text(v["sni"]), text(v["host"])), "network": network, "ws-opts": Map{"path": v["path"], "headers": Map{"Host": v["host"]}}, "grpc-opts": Map{"grpc-service-name": v["path"]}}
 		}
@@ -335,13 +355,18 @@ func uri(line string) Map {
 	if e != nil || u.User == nil {
 		return nil
 	}
-	q := u.Query()
-	for _, f := range []string{"allowInsecure", "insecure", "allow-insecure", "skip-cert-verify", "tlsAllowInsecure"} {
-		if truth(q.Get(f)) {
-			return nil
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return nil
+	}
+	for key, values := range q {
+		for _, v := range values {
+			if rejectsTLS(Map{key: v}) {
+				return Map{"skip-cert-verify": true}
+			}
 		}
 	}
-	if q.Get("plugin") != "" || q.Get("obfs") != "" && kind != "hy2" && kind != "hysteria2" {
+	if q.Get("plugin") != "" || q.Get("obfs") != "" && !strings.EqualFold(q.Get("obfs"), "none") && kind != "hy2" && kind != "hysteria2" {
 		return nil
 	}
 	r := Map{"type": kind, "name": first(u.Fragment, q.Get("remarks")), "server": u.Hostname(), "port": u.Port(), "sni": first(q.Get("sni"), q.Get("peer"), q.Get("host")), "client-fingerprint": q.Get("fp"), "flow": q.Get("flow"), "tls": truth(q.Get("tls")) || q.Get("security") == "tls" || q.Get("security") == "reality", "encryption": q.Get("encryption")}
@@ -387,25 +412,53 @@ func uri(line string) Map {
 		r["alpn"] = arr
 	}
 	r["network"] = first(q.Get("type"), q.Get("network"), "tcp")
+	if q.Has("udp") {
+		r["udp"] = truth(q.Get("udp"))
+	}
 	r["ws-opts"] = Map{"path": q.Get("path"), "headers": Map{"Host": q.Get("host")}}
 	r["grpc-opts"] = Map{"grpc-service-name": q.Get("serviceName")}
 	return r
 }
 
+var yamlKeys = regexp.MustCompile(`(?m)^[ \t]*["']?(proxies|proxy-providers|proxy-groups|rules)["']?[ \t]*:`)
+
+func trimBody(b []byte) []byte {
+	return bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(b), []byte{0xef, 0xbb, 0xbf}))
+}
+
+// No response text, server-supplied error message, URL or parser error crosses
+// the bridge on failure. Always supply arrays compatible with the Swift decoder.
+func failed(code string, skipped int) List {
+	return List{Failure: code, Nodes: []Node{}, Rules: []byte("[]"), Skipped: skipped}
+}
+
 func Parse(b []byte) (result List) {
 	defer func() {
 		if recover() != nil {
-			result = List{}
+			result = failed("format", 0)
 		}
 	}()
-	if len(b) > MaxBody || !utf8.Valid(b) {
-		return
+	if len(b) > MaxBody {
+		return failed("limit", 0)
 	}
-	b = bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xef, 0xbb, 0xbf}))
-	if d := decode64(string(b)); len(d) > 0 {
-		b = bytes.TrimSpace(d)
+	if !utf8.Valid(b) {
+		return failed("encoding", 0)
+	}
+	b = trimBody(b)
+	if !bytes.Contains(b, []byte("://")) && !bytes.ContainsAny(b, ":<[{") {
+		compact := strings.NewReplacer(" ", "", "\t", "", "\n", "", "\r", "").Replace(string(b))
+		if d := decode64(compact); len(d) > 0 {
+			b = trimBody(d)
+		}
+	}
+	if len(b) == 0 {
+		return failed("empty", 0)
+	}
+	if b[0] == '<' {
+		return failed("page", 0)
 	}
 	seen := map[string]bool{}
+	tlsBlocked, incompatibleTransport := 0, 0
 	add := func(raw Map) {
 		if len(result.Nodes) >= MaxChoices {
 			result.Skipped++
@@ -413,6 +466,15 @@ func Parse(b []byte) (result List) {
 		}
 		clean := Clean(raw)
 		if clean == nil {
+			if rejectsTLS(raw) {
+				tlsBlocked++
+			} else if strings.EqualFold(text(raw["type"]), "trojan") {
+				switch transport(text(raw["network"])) {
+				case "tcp", "ws", "grpc":
+				default:
+					incompatibleTransport++
+				}
+			}
 			result.Skipped++
 			return
 		}
@@ -435,17 +497,32 @@ func Parse(b []byte) (result List) {
 		result.Nodes = append(result.Nodes, Node{key, name, text(clean["type"]), truth(clean["udp"]), payload})
 	}
 	var lines []string
-	if bytes.Contains(b, []byte("proxies:")) || bytes.HasPrefix(b, []byte("{")) {
+	if yamlKeys.Match(b) || b[0] == '{' || bytes.HasPrefix(b, []byte("---")) {
 		var file struct {
-			Rules   []string `yaml:"rules"`
-			Proxies []Map    `yaml:"proxies"`
+			Rules     any   `yaml:"rules"`
+			Proxies   []any `yaml:"proxies"`
+			Providers any   `yaml:"proxy-providers"`
 		}
 		if yaml.Unmarshal(b, &file) != nil {
-			return
+			return failed("format", 0)
 		}
-		lines = file.Rules
+		if len(file.Proxies) == 0 {
+			if file.Providers != nil {
+				return failed("providers", 0)
+			}
+			return failed("noProxies", 0)
+		}
+		if rules, ok := file.Rules.([]any); ok {
+			for _, item := range rules {
+				line, _ := item.(string)
+				lines = append(lines, line) // Normalize counts non-string entries as skipped.
+			}
+		} else if file.Rules != nil {
+			lines = append(lines, "")
+		}
 		for _, r := range file.Proxies {
-			add(r)
+			m, _ := r.(Map)
+			add(m)
 		}
 	} else {
 		section := ""
@@ -472,6 +549,26 @@ func Parse(b []byte) (result List) {
 			}
 		}
 	}
+	if len(result.Nodes) == 0 {
+		switch {
+		case tlsBlocked > 0:
+			return failed("tls", result.Skipped)
+		case incompatibleTransport > 0:
+			return failed("transport", result.Skipped)
+		case result.Skipped > 0 && (bytes.Contains(b, []byte("://")) || yamlKeys.Match(b) || bytes.Contains(bytes.ToLower(b), []byte("[proxy]"))):
+			return failed("filtered", result.Skipped)
+		default:
+			return failed("format", result.Skipped)
+		}
+	}
 	result.Rules, result.RuleCount, result.SkippedRules = Normalize(lines)
 	return
+}
+
+func ImportJSON(b []byte) []byte {
+	data, err := json.Marshal(Parse(b))
+	if err != nil || len(data) > 10<<20 {
+		data, _ = json.Marshal(failed("limit", 0))
+	}
+	return data
 }

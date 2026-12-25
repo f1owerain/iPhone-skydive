@@ -21,6 +21,7 @@ if [[ "$(go env GOVERSION 2>/dev/null || true)" != "$version" ]]; then
 fi
 go version
 cd NetworkCore
+go test -mod=readonly -count=1 ./profiles
 export CGO_ENABLED=1 GOOS=ios GOARCH=arm64
 export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
 export CC="$(xcrun --sdk iphoneos -f clang)"

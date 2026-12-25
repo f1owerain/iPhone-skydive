@@ -141,10 +141,18 @@ func readSR(l string) Map {
 			} else {
 				m["username"] = v
 			}
-		case "udp-relay":
+		case "udp-relay", "udp":
 			m["udp"] = v
-		case "tls", "sni", "password", "uuid", "skip-cert-verify", "server-name", "allow-insecure", "obfs", "plugin":
-			if k == "obfs" {
+		case "server-name", "peer", "sni":
+			m["sni"] = v
+		case "tfo", "fast-open":
+			// Optional TCP hints never change the verified endpoint.
+		case "obfs":
+			if !strings.EqualFold(v, "none") {
+				return nil
+			}
+		case "tls", "password", "uuid", "skip-cert-verify", "allow-insecure", "plugin", "network":
+			if _, exists := m[k]; exists {
 				return nil
 			}
 			m[k] = v

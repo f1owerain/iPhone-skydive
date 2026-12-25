@@ -56,6 +56,7 @@ struct InternetNode: Codable, Sendable, Identifiable {
 }
 
 struct SubscriptionList: Codable, Sendable {
+    let failure: String?
     let nodes: [InternetNode]
     let skipped: Int
     let rules: Data
@@ -112,13 +113,32 @@ private enum LocalSecrets {
 }
 
 private enum SubscriptionError: Error, LocalizedError {
-    case invalid, refused, tooLarge, incompatible, storage, missing
+    case invalid, refused, tooLarge, incompatible, storage, missing, invalidSingle
+    case rejected(String, Int)
+
+    private static func explanation(_ code: String) -> String {
+        switch code {
+        case "empty": "导入 E01 · 服务商返回了空内容。请确认订阅有效。"
+        case "page": "导入 E02 · 收到网页或标记文档。请使用服务商给出的直接订阅链接。"
+        case "providers": "导入 E03 · 只有外部节点来源，没有内嵌节点。请选择含 proxies 列表的订阅。"
+        case "noProxies": "导入 E04 · 配置中没有节点列表。请检查订阅类型，或导入单节点。"
+        case "tls": "导入 E05 · 检测到关闭证书验证或禁用 SNI 的选项。请使用支持正常证书验证的节点。"
+        case "transport": "导入 E06 · 发现不支持的 Trojan 传输方式。可使用 TCP、WebSocket 或 gRPC。"
+        case "filtered": "导入 E07 · 节点未通过检查。请核对协议、地址、端口和附加选项。"
+        case "encoding": "导入 E08 · 内容编码无法识别。请使用 UTF-8 或标准 Base64 订阅。"
+        case "limit": "导入 E09 · 内容或展开后的列表过大。请精简订阅。"
+        default: "导入 E10 · 无法解析内容。请使用标准订阅或试用单节点。"
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .invalid: "请粘贴完整的 HTTPS 订阅链接，不要在网址中填写用户名或密码。"
         case .refused: "订阅下载失败。请核对订阅是否过期、外网是否可用，以及订阅是否跨站跳转。"
         case .tooLarge: "订阅内容超过 2 MiB，请改用精简订阅。"
-        case .incompatible: "没有找到可用节点。请使用 Clash 的 proxies 列表或小火箭常见节点订阅。不会执行脚本或关闭证书验证。"
+        case .incompatible: "导入 E11 · 无法读取节点检查结果。"
+        case .invalidSingle: "请只粘贴一条完整的节点分享链接，例如以 trojan:// 开头的链接。"
+        case .rejected(let code, let count): Self.explanation(code) + (count > 0 ? " 已跳过 \(count) 项。" : "")
         case .storage: "无法访问本机钥匙串。请解锁手机并检查应用签名。"
         case .missing: "请先导入订阅并选定节点。"
         }
@@ -211,7 +231,7 @@ enum SubscriptionImport {
         let session = URLSession(configuration: config, delegate: SameOrigin(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url)
-        request.setValue(clash ? "Clash.Meta/1.19.35 Skydive/124" : "Shadowrocket/2.2.94 Skydive/124", forHTTPHeaderField: "User-Agent")
+        request.setValue(clash ? "Clash.Meta/1.19.35 Skydive/125" : "Shadowrocket/2.2.94 Skydive/125", forHTTPHeaderField: "User-Agent")
         let (stream, response) = try await session.bytes(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SubscriptionError.refused }
         guard response.expectedContentLength <= Int64(limit) else { throw SubscriptionError.tooLarge }
@@ -221,10 +241,34 @@ enum SubscriptionImport {
             bytes.append(byte)
         }
         try Task.checkCancellation()
+        return try parse(bytes)
+    }
+
+    // No HTTP or pasteboard access here. Both entry points use the same allow-list.
+    static func single(_ text: String) throws -> InternetNode {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let schemes = ["trojan", "ss", "vmess", "vless", "tuic", "hysteria2", "hy2"]
+        guard value.utf8.count <= 12 * 1024, value.rangeOfCharacter(from: .newlines) == nil,
+              let separator = value.range(of: "://"),
+              schemes.contains(String(value[..<separator.lowerBound]).lowercased()),
+              !value[separator.upperBound...].contains("://") else { throw SubscriptionError.invalidSingle }
+        let list = try parse(Data(value.utf8))
+        guard list.nodes.count == 1, list.ruleCount == 0, let node = list.nodes.first else {
+            throw SubscriptionError.invalidSingle
+        }
+        return InternetNode(id: node.id, name: "临时单节点 · " + node.kind.uppercased(),
+                            kind: node.kind, udp: node.udp, payload: node.payload)
+    }
+
+    private static func parse(_ bytes: Data) throws -> SubscriptionList {
+        guard !bytes.isEmpty else { throw SubscriptionError.rejected("empty", 0) }
+        guard bytes.count <= limit else { throw SubscriptionError.tooLarge }
         return try bytes.withUnsafeBytes { raw in
             guard let value = SkyProfiles(raw.baseAddress, Int32(raw.count)) else { throw SubscriptionError.incompatible }
             defer { free(value) }
-            let result = try JSONDecoder().decode(SubscriptionList.self, from: Data(bytes: value, count: strlen(value)))
+            guard let result = try? JSONDecoder().decode(SubscriptionList.self, from: Data(bytes: value, count: strlen(value)))
+            else { throw SubscriptionError.incompatible }
+            if let failure = result.failure { throw SubscriptionError.rejected(failure, result.skipped) }
             guard !result.nodes.isEmpty, result.nodes.count <= 1500 else { throw SubscriptionError.incompatible }
             return result
         }
@@ -242,8 +286,32 @@ enum SubscriptionImport {
     var notice = ""
     private(set) var nodes: [InternetNode] = []
     private var savedLink = ""
-    var active: InternetNode? { nodes.first { $0.id == selected } }
-    var matches: Bool { !savedLink.isEmpty && link.trimmingCharacters(in: .whitespacesAndNewlines) == savedLink }
+    // A temporary node never replaces the saved subscription or inherits its rules.
+    private(set) var singleMode = false
+    private(set) var temporary: InternetNode?
+    var active: InternetNode? {
+        if singleMode { return temporary }
+        return nodes.first { $0.id == selected }
+    }
+    var matches: Bool {
+        if singleMode { return temporary != nil }
+        return !savedLink.isEmpty && link.trimmingCharacters(in: .whitespacesAndNewlines) == savedLink
+    }
+
+    func setSingleMode(_ enabled: Bool) {
+        singleMode = enabled
+        temporary = nil
+        notice = ""
+    }
+
+    func importSingle(_ text: String) {
+        guard singleMode else { return }
+        temporary = nil
+        do {
+            temporary = try SubscriptionImport.single(text)
+            notice = "单节点格式检查通过。未连接节点，未切换 VPN。"
+        } catch { notice = ((error as? SubscriptionError) ?? .incompatible).localizedDescription }
+    }
 
     init() {
         do {
@@ -262,11 +330,11 @@ enum SubscriptionImport {
     }
 
     func update() async {
-        guard let url = SubscriptionImport.url(link) else { notice = SubscriptionError.invalid.localizedDescription; return }
+        guard !singleMode, let url = SubscriptionImport.url(link) else { notice = SubscriptionError.invalid.localizedDescription; return }
         do {
             let result = try await SubscriptionImport.load(url, clash: clash)
             try Task.checkCancellation()
-            guard url == SubscriptionImport.url(link) else { return }
+            guard !singleMode, url == SubscriptionImport.url(link) else { return }
             let choice = result.nodes.first { $0.id == selected } ?? result.nodes[0]
             if remember {
                 try LocalSecrets.save(SavedSubscription(link: url.absoluteString, node: choice, clash: clash,
@@ -292,6 +360,7 @@ enum SubscriptionImport {
     }
 
     func setRemember(_ value: Bool) {
+        guard !singleMode else { return }
         do {
             if !value { try LocalSecrets.delete("subscription") }
             else if let node = active { try store(node) }
@@ -302,7 +371,7 @@ enum SubscriptionImport {
     }
 
     func select(_ id: String) {
-        guard matches, let choice = nodes.first(where: { $0.id == id }) else { return }
+        guard !singleMode, matches, let choice = nodes.first(where: { $0.id == id }) else { return }
         do {
             if remember { try store(choice) }
             selected = id
@@ -330,7 +399,7 @@ enum SubscriptionImport {
         switch choice {
         case .rules:
             var launch = try TunnelLaunch(scope: .rules, node: node.payload)
-            launch.rules = rules
+            launch.rules = singleMode ? Data("[]".utf8) : rules
             return launch
         case .global: return try TunnelLaunch(scope: .global, node: node.payload)
         case .chat: return try TunnelLaunch(scope: .chat, node: node.payload,
@@ -349,50 +418,85 @@ struct SubscriptionSection: View {
     let cancel: () -> Void
     @State private var confirmRemove = false
     @State private var copyLink = false
+    @State private var draft = ""
 
-    var body: some View {
-        Section(external ? "小火箭订阅" : "我的订阅") {
-            SecureField("粘贴 HTTPS 订阅链接", text: $book.link)
+    @ViewBuilder private var singleEntry: some View {
+        if let node = book.temporary {
+            LabeledContent("临时节点", value: node.kind.uppercased())
+            Text(node.udp ? "配置允许 UDP，实际语音还需节点支持。" : "配置未启用 UDP，语音可能无法连接。")
+            Button("清除临时节点", role: .destructive) { book.setSingleMode(true) }
+                .disabled(!editing)
+        } else {
+            SecureField("粘贴一条节点分享链接", text: $draft)
                 .keyboardType(.URL).textInputAutocapitalization(.never)
                 .autocorrectionDisabled().privacySensitive().disabled(!editing)
-            if external {
-                Button("复制订阅链接，供小火箭导入") { copyLink = true }
-                    .disabled(!editing || SubscriptionImport.url(book.link) == nil)
-                Text("在小火箭中添加订阅。此操作只复制链接，不会开启 VPN。")
+            Button("在本机检查并导入") {
+                guard editing else { return }
+                book.importSingle(draft)
+                draft = ""
+            }.disabled(!editing || draft.isEmpty)
+        }
+        Text("请使用可信来源的分享链接。仅在本机解析，不会访问订阅网址。临时节点不覆盖已保存的订阅，规则模式使用内置规则。切回订阅或退出本页后需重新导入。")
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var subscriptionEntry: some View {
+        SecureField("粘贴 HTTPS 订阅链接", text: $book.link)
+            .keyboardType(.URL).textInputAutocapitalization(.never)
+            .autocorrectionDisabled().privacySensitive().disabled(!editing)
+        if external {
+            Button("复制订阅链接，供小火箭导入") { copyLink = true }
+                .disabled(!editing || SubscriptionImport.url(book.link) == nil)
+            Text("在小火箭中添加订阅。此操作只复制链接，不会开启 VPN。")
+        } else {
+            Picker("订阅格式", selection: $book.clash) {
+                Text("Clash").tag(true)
+                Text("小火箭").tag(false)
+            }.pickerStyle(.segmented).disabled(!editing)
+            Toggle("在此设备记住订阅和选中节点", isOn: Binding(get: { book.remember }, set: { book.setRemember($0) })).disabled(!editing)
+            if downloading {
+                ProgressView("正在下载并检查节点…")
+                Button("取消导入", role: .cancel, action: cancel)
             } else {
-                Picker("订阅格式", selection: $book.clash) {
-                    Text("Clash").tag(true)
-                    Text("小火箭").tag(false)
-                }.pickerStyle(.segmented).disabled(!editing)
-                Toggle("在此设备记住订阅和选中节点", isOn: Binding(get: { book.remember }, set: { book.setRemember($0) })).disabled(!editing)
-                if downloading {
-                    ProgressView("正在下载并检查节点…")
-                    Button("取消导入", role: .cancel, action: cancel)
-                } else {
-                    Button(book.matches ? "更新订阅" : "导入订阅", action: update)
-                        .disabled(!editing || book.link.isEmpty)
-                }
-                if !book.nodes.isEmpty && book.matches {
-                    Picker("当前节点", selection: Binding(get: { book.selected }, set: { book.select($0) })) {
-                        ForEach(book.nodes) { node in
-                            Text("\(node.name) · \(node.kind.uppercased())").tag(node.id)
-                        }
-                    }.pickerStyle(.navigationLink).disabled(!editing).privacySensitive()
-                    LabeledContent("订阅规则", value: "采用 \(book.ruleCount) 条，跳过 \(book.skippedRules) 条")
-                    Text("规则模式按顺序处理域名、IP 段、端口等常用规则。支持直连和拒绝，代理组统一使用当前节点。远程规则集与脚本会跳过。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    if let node = book.active {
-                        Text(node.udp ? "配置允许 UDP，实时语音还需节点线路支持。" : "该配置未开启 UDP，语音和部分实时服务可能无法连接。")
+                Button(book.matches ? "更新订阅" : "导入订阅", action: update)
+                    .disabled(!editing || book.link.isEmpty)
+            }
+            if !book.nodes.isEmpty && book.matches {
+                Picker("当前节点", selection: Binding(get: { book.selected }, set: { book.select($0) })) {
+                    ForEach(book.nodes) { node in
+                        Text("\(node.name) · \(node.kind.uppercased())").tag(node.id)
                     }
-                }
-                if !book.nodes.isEmpty {
-                    Button("移除订阅及已保存节点", role: .destructive) { confirmRemove = true }.disabled(!editing)
+                }.pickerStyle(.navigationLink).disabled(!editing).privacySensitive()
+                LabeledContent("订阅规则", value: "采用 \(book.ruleCount) 条，跳过 \(book.skippedRules) 条")
+                Text("规则模式按顺序处理域名、IP 段、端口等常用规则。支持直连和拒绝，代理组统一使用当前节点。远程规则集与脚本会跳过。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if let node = book.active {
+                    Text(node.udp ? "配置允许 UDP，实时语音还需节点线路支持。" : "该配置未开启 UDP，语音和部分实时服务可能无法连接。")
                 }
             }
-            if !book.notice.isEmpty { Text(book.notice).foregroundStyle(.secondary) }
-            Text("只导入信任的订阅。记住订阅时，链接、选中节点和规则仅保存在本机钥匙串。完整节点列表只在本页保留。不会安装证书或执行脚本。")
-                .font(.footnote).foregroundStyle(.secondary)
+            if !book.nodes.isEmpty {
+                Button("移除订阅及已保存节点", role: .destructive) { confirmRemove = true }.disabled(!editing)
+            }
         }
+        Text("只导入信任的订阅。记住订阅时，链接、选中节点和规则仅保存在本机钥匙串。完整节点列表只在本页保留。不会安装证书或执行脚本。")
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+
+    var body: some View {
+        Section(external ? "小火箭订阅" : "节点导入") {
+            if !external {
+                Picker("导入来源", selection: Binding(get: { book.singleMode }, set: { value in
+                    draft = ""
+                    book.setSingleMode(value)
+                })) {
+                    Text("订阅链接").tag(false)
+                    Text("单节点").tag(true)
+                }.pickerStyle(.segmented).disabled(!editing)
+            }
+            if book.singleMode && !external { singleEntry } else { subscriptionEntry }
+            if !book.notice.isEmpty { Text(book.notice).foregroundStyle(.secondary) }
+        }
+        .onDisappear { draft = "" }
         .confirmationDialog("移除本机保存的订阅和节点？", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("确认移除", role: .destructive) { if editing { book.remove() } }
         }

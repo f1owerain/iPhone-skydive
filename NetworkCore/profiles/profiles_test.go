@@ -89,3 +89,59 @@ func TestNoPrivateDestinations(t *testing.T) {
 		}
 	}
 }
+
+const demoLink = "trojan://demo@relay.example:443?sni=tls.example"
+const demoYAML = "proxies:\n  - {name: Demo, type: trojan, server: relay.example, port: 443, password: demo, sni: tls.example}"
+
+func TestTrojanFormats(t *testing.T) {
+	packed := base64.StdEncoding.EncodeToString([]byte("\uFEFF" + demoLink))
+	for _, source := range []string{demoLink, demoLink + "&type=raw", demoLink + "&type=none",
+		demoLink + "&type=TCP", demoLink + "&obfs=none", packed[:20] + "\r\n  " + packed[20:],
+		demoYAML, strings.Replace(demoYAML, "proxies:", "\"proxies\":", 1),
+		"[Proxy]\nDemo = trojan, relay.example, 443, password=demo, server-name=tls.example, tfo=true, obfs=none"} {
+		var got List
+		if err := json.Unmarshal(ImportJSON([]byte(source)), &got); err != nil || len(got.Nodes) != 1 || got.Failure != "" || string(got.Rules) != "[]" {
+			t.Fatalf("unexpected import: %s", got.Failure)
+		}
+		var clean Map
+		if json.Unmarshal(got.Nodes[0].Payload, &clean) != nil || clean["network"] != "tcp" || clean["sni"] != "tls.example" || clean["password"] != "demo" || Clean(clean) == nil {
+			t.Error("unstable node")
+		}
+	}
+	for _, network := range []string{"ws", "grpc"} {
+		list := Parse([]byte(demoLink + "&type=" + network + "&udp=0"))
+		if len(list.Nodes) != 1 || list.Nodes[0].UDP || !bytes.Contains(list.Nodes[0].Payload, []byte(`"network":"`+network+`"`)) {
+			t.Error(network)
+		}
+	}
+}
+func TestMixedItems(t *testing.T) {
+	for _, source := range []string{demoYAML + "\n  - invalid\nrules:\n  - {a: b}\n  - MATCH,PROXY",
+		demoYAML + "\n  - invalid\nrules: {other: nested}"} {
+		got := Parse([]byte(source))
+		if len(got.Nodes) != 1 || got.Skipped != 1 || got.SkippedRules == 0 || string(got.Rules) != "[]" {
+			t.Fatal("bad item hid a usable node or triggered global fallback")
+		}
+	}
+	got := Parse([]byte(demoYAML + "\nrules:\n  - DOMAIN,edge.example,DIRECT\n  - {a: b}\n  - MATCH,PROXY"))
+	if got.RuleCount != 2 || got.SkippedRules != 1 || string(got.Rules) != `["DOMAIN,edge.example,DIRECT","MATCH,PROXY"]` {
+		t.Fatal("lost rule order")
+	}
+}
+
+func TestFailureDiagnostics(t *testing.T) {
+	for _, tc := range []struct{ source, code string }{
+		{"", "empty"}, {"<html>demo</html>", "page"}, {"\xff", "encoding"},
+		{"{", "format"}, {`{"message":"demo"}`, "noProxies"}, {"proxy-providers: {demo: {type: http}}", "providers"},
+		{demoLink + "&allowInsecure=1", "tls"}, {demoLink + "&insecure=0&insecure=1", "tls"},
+		{demoYAML[:len(demoYAML)-1] + ", skip-cert-verify: true}", "tls"},
+		{demoLink + "&type=quic", "transport"}, {demoLink + "&plugin=demo", "filtered"},
+		{"trojan://demo@127.0.0.1:443", "filtered"}, {strings.Repeat("X", MaxBody+1), "limit"},
+	} {
+		b := ImportJSON([]byte(tc.source))
+		var got List
+		if json.Unmarshal(b, &got) != nil || got.Failure != tc.code || got.Nodes == nil || len(got.Nodes) != 0 || string(got.Rules) != "[]" || bytes.Contains(b, []byte("demo")) || bytes.Contains(b, []byte(".example")) || len(b) > 220 {
+			t.Errorf("bad failure response for %s", tc.code)
+		}
+	}
+}
