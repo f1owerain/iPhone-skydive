@@ -110,7 +110,7 @@ import UserNotifications
         operation?.cancel()
         operation = nil
         launcher.cancelLaunch()
-        if let owner, model.session?.id == owner, !live.active, !model.closing {
+        if let owner, model.session?.id.rawValue == owner, !live.active, !model.closing {
             model.disconnectAfterLiveStop()
         }
         owner = nil
@@ -128,7 +128,7 @@ import UserNotifications
                 let prior = model.session?.id
                 try await model.restorePhone()
                 guard token == request, eligible, let sessionID = model.session?.id else { throw CancellationError() }
-                if sessionID != prior { owner = sessionID }
+                if sessionID != prior { owner = sessionID.rawValue }
                 for _ in 0..<30 {
                     if skydive_launch_available() { break }
                     try await Task.sleep(for:.milliseconds(100))

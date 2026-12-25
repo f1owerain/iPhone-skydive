@@ -646,7 +646,7 @@ struct GlideHome: View {
                     Button("如何共享屏幕") { sharingGuide = true }.font(.footnote)
                 }
                 if live.streaming {
-                    Label(live.speech.speakerMuted ? "正在共享屏幕 · 麦克风已暂停" : "正在向 OpenAI 共享屏幕和麦克风音频",systemImage:"dot.radiowaves.left.and.right")
+                    Label(live.micMuted || live.speech.speakerMuted ? "正在共享屏幕 · 麦克风已暂停" : "正在向 OpenAI 共享屏幕和麦克风音频",systemImage:"dot.radiowaves.left.and.right")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.top,18)
                 } else if !live.active && account.signedIn && canStart && reconnect == nil && !account.skydiveAccessDenied && !account.needsAccessDecision {
                     if showAccessConfirmation && live.issue == nil && !showVPNWarning {
@@ -903,7 +903,7 @@ private struct SkydiveSettings: View {
             Form {
                 if live.streaming {
                     Section {
-                        Label("正在向 OpenAI 共享屏幕和麦克风音频",systemImage:"dot.radiowaves.left.and.right")
+                        Label(live.micMuted ? "正在共享屏幕 · 麦克风已静音" : "正在向 OpenAI 共享屏幕和麦克风音频",systemImage:"dot.radiowaves.left.and.right")
                     }
                 }
                 Section {
