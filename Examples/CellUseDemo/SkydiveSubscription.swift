@@ -18,7 +18,7 @@ enum InternetChoice: String, CaseIterable, Identifiable {
         case .local: "仅本机控制"
         case .global: "本机控制 + 全局代理"
         case .chat: "本机控制 + Skydive 请求"
-        case .external: "外网交给小火箭"
+        case .external: "沿用当前 VPN"
         }
     }
     var explanation: String {
@@ -27,7 +27,7 @@ enum InternetChoice: String, CaseIterable, Identifiable {
         case .local: "只回送本机控制流量，不改变外网路由和 DNS。若需要代理才能联网，请先选择其他方式。"
         case .global: "在同一条隧道中保留本机控制，其他应用的公网 TCP、UDP 和 DNS 也会经过选中节点。局域网与部分系统流量除外。语音建议使用支持 UDP 的节点。"
         case .chat: "仅代理 Skydive 发出的 ChatGPT 账号、用量、会话协商和 HTTPS 检测请求。系统浏览器登录、WebRTC 语音媒体和其他应用仍走系统网络。"
-        case .external: "小火箭自行管理订阅。可以先复制链接，再在小火箭内导入。切换后，Skydive 尝试现有 VPN 的回环或本机直连。两条设备 VPN 可能互相替换。"
+        case .external: "保持小火箭现有连接和规则。仅尝试现有回环或本机直连，无法配对时保留原连接。"
         }
     }
     var warning: String {
@@ -211,7 +211,7 @@ enum SubscriptionImport {
         let session = URLSession(configuration: config, delegate: SameOrigin(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url)
-        request.setValue(clash ? "Clash.Meta/1.19.35 Skydive/123" : "Shadowrocket/2.2.94 Skydive/123", forHTTPHeaderField: "User-Agent")
+        request.setValue(clash ? "Clash.Meta/1.19.35 Skydive/124" : "Shadowrocket/2.2.94 Skydive/124", forHTTPHeaderField: "User-Agent")
         let (stream, response) = try await session.bytes(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SubscriptionError.refused }
         guard response.expectedContentLength <= Int64(limit) else { throw SubscriptionError.tooLarge }

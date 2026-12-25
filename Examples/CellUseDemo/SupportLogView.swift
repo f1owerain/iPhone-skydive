@@ -188,6 +188,11 @@ private extension TraceRow {
     var summary: String? {
         let info = metrics ?? [:]
         if level == .mark { return labels?.first }
+        if event == "服务检查结果" {
+            let states = [1:"允许",2:"明确阻止",3:"检查完成",4:"需要本人确认",5:"等待明确判定",6:"检查失败"]
+            return states[info["state"] ?? 0]
+        }
+        if event == "其他媒体播放状态" { return info["playing"] == 1 ? "让出回复声音，保留收音" : "播放结束" }
         if event == "提示到达" {
             var parts = [info["server"] == 1 ? "服务端" : "本机"]
             if info["chinese"] == 1 { parts.append("含汉字") }

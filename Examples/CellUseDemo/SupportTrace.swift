@@ -25,7 +25,7 @@ enum TraceMetric: String, Sendable {
     case major, minor, patch, build, schema, lowPower, thermal, active, wasActive, protectedData
     case wifi, cellular, wired, expensive, constrained, reachable, confirmed, reused, connected
     case signedIn, denied, paired, manual, fromShortcut, ready, streaming, paused, outside, background
-    case safetyCheck, hasDevice, sameDevice, inputReady, fresh, sameView, geometry, usable
+    case state, kind, safetyCheck, hasDevice, sameDevice, inputReady, fresh, sameView, geometry, usable
     case permitted, publishedFresh, revisionMatches, frameAfterInput, orderOK, arrivalOK, pending, recovery, unchanged
     case sent, acknowledged, changed, frames, skipped, videoPackets, audioPackets, inputFrames
     case forwarded, muted, signal, audioReady, audioRestarts, interruptions, stalls, accepted, declined

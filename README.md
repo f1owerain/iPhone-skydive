@@ -5,6 +5,8 @@
 
 用中文告诉 Skydive 想做什么，它会根据共享的 iPhone 画面尝试轻点、滑动、输入文字或打开应用。这个社区版本基于 [anandx/skydive-ios](https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469)，提供简体中文界面、本机连接与外部 VPN 支持、可编辑提示词和本地诊断日志。
 
+**[124 开发版说明](Docs/124.md)**　主分支已加入桌面优先、应用试开和三步自检。下方安装文件及 Windows 签名包仍对应 123。
+
 **[123 版与更新说明](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-123)**　·　[Windows 付费开发者签名工具](Tools/Windows123/README.md)　·　[从源码构建](Docs/releasing.md)　·　[Windows 签名安装](Docs/Shadowrocket-安装说明.md)　·　[诊断日志](Docs/诊断日志.md)
 
 > [!WARNING]

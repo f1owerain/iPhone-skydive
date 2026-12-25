@@ -7,6 +7,8 @@
 char *SkyProfiles(const void *bytes, int32_t count);
 
 // Served by the current paired screenshot loop.
+uint64_t skydive_apps_begin(void);
+size_t skydive_apps_read(uint64_t request, uint8_t *destination, size_t capacity);
 uint64_t skydive_launch_begin(uint32_t target);
 uint64_t skydive_launch_begin_named(const uint8_t *name, size_t length);
 int32_t skydive_launch_poll(uint64_t request, bool clear);

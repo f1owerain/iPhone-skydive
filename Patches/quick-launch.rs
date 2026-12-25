@@ -25,6 +25,7 @@ mod quick_launch {
         finished: Option<Instant>,
         id: u64,
         target: Target,
+        catalog: Vec<u8>,
         created: Instant,
         status: i32,
     }
@@ -33,6 +34,7 @@ mod quick_launch {
         Fixed(&'static str),
         DisplayName(String),
         Paste(String),
+        Catalog,
     }
     static SLOT: Mutex<(bool, u64, Option<Request>)> = Mutex::new((false, 0, None));
 
@@ -124,9 +126,27 @@ mod quick_launch {
         let Ok(mut slot) = SLOT.lock() else { return 0 };
         if !slot.0 || slot.2.is_some() { return 0; }
         slot.1 = slot.1.wrapping_add(1).max(1);
-        slot.2 = Some(Request { callback: None, id: slot.1, target, created: Instant::now(), status: 0, picked: None, finished: None });
+        slot.2 = Some(Request { callback: None, id: slot.1, target, catalog: Vec::new(), created: Instant::now(), status: 0, picked: None, finished: None });
         WAKE.notify_one();
         slot.1
+    }
+
+    // The local settings page explicitly requests names only. No bundle identifiers,
+    // hidden apps, launch arguments or persisted list cross this interface.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn skydive_apps_begin() -> u64 { enqueue(Target::Catalog) }
+
+    /// # Safety
+    /// If non-null, destination must refer to capacity writable bytes.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn skydive_apps_read(id: u64, destination: *mut u8, capacity: usize) -> usize {
+        let Ok(slot) = SLOT.lock() else { return 0 };
+        let Some(r) = slot.2.as_ref().filter(|r| r.id == id && r.status == 1 && r.target == Target::Catalog)
+            else { return 0 };
+        if !destination.is_null() && capacity >= r.catalog.len() {
+            unsafe { std::ptr::copy_nonoverlapping(r.catalog.as_ptr(), destination, r.catalog.len()) };
+        }
+        r.catalog.len()
     }
 
     /// Zero pending, one accepted, negative on failure or no unique app match.
@@ -205,6 +225,32 @@ mod quick_launch {
 
                 let bundle = match &target {
                     Target::Paste(_) => unreachable!(),
+                    Target::Catalog => {
+                        let Ok(installed) = active.list_apps(false, true, false, false, true).await else {
+                            return -2;
+                        };
+                        let mut visible = std::collections::BTreeMap::<String, Option<String>>::new();
+                        for app in installed {
+                            if app.is_hidden || app.is_internal || app.is_app_clip { continue; }
+                            let key = display_key(&app.name);
+                            if key.is_empty() { continue; }
+                            // Ambiguous display names cannot be safely launched by name.
+                            visible.entry(key).and_modify(|item| *item = None).or_insert(Some(app.name));
+                        }
+                        let mut bytes = Vec::new();
+                        for name in visible.into_values().flatten() {
+                            let name = name.trim();
+                            if name.len() > 160 || name.chars().any(|c| c.is_control() || c == '[' || c == ']') { continue; }
+                            if bytes.len() + name.len() + 1 > 512 * 1024 { return -2; }
+                            bytes.extend_from_slice(name.as_bytes());
+                            bytes.push(b'\n');
+                        }
+                        names.clear();
+                        let Ok(mut slot) = SLOT.lock() else { return -1 };
+                        let Some(r) = slot.2.as_mut().filter(|r| r.id == id) else { return -1 };
+                        r.catalog = bytes;
+                        return 1;
+                    }
                     Target::Fixed(bundle) => *bundle,
                     Target::DisplayName(name) => {
                         if !refreshed.is_some_and(|at| at.elapsed() < Duration::from_secs(10))

@@ -134,6 +134,19 @@ async fn connection_reuse_and_timeout() {
     assert_eq!(REQUESTS.load(SeqCst), 7);
     assert_eq!(CONNECTIONS.load(SeqCst), 2);
     assert_eq!(LISTS.load(SeqCst), 4);
+    let list = skydive_apps_begin();
+    assert_ne!(list, 0);
+    tokio::task::yield_now().await;
+    assert_eq!(skydive_launch_poll(list, false), 1);
+    let len = unsafe { skydive_apps_read(list, std::ptr::null_mut(), 0) };
+    let mut names = vec![0u8; len];
+    unsafe { skydive_apps_read(list, names.as_mut_ptr(), len - 1); }
+    assert_eq!(names, vec![0u8; len]);
+    unsafe { skydive_apps_read(list, names.as_mut_ptr(), len); }
+    assert_eq!(String::from_utf8(names).unwrap(), "Calendar\n\u{200e}WhatsApp\n");
+    assert_eq!(skydive_launch_poll(list, true), 1);
+    assert_eq!(unsafe { skydive_apps_read(list, std::ptr::null_mut(), 0) }, 0);
+    assert_eq!(REQUESTS.load(SeqCst), 7);
     let stage = |bytes: &[u8]| unsafe { skyphone_stage_text(bytes.as_ptr(), bytes.len()) };
     for invalid in [b"".as_slice(), b"a\nb", b"a\0b", &[0xff], &[b'a';4097]] {
         assert_eq!(stage(invalid), 0);

@@ -122,6 +122,10 @@ import SwiftUI
     }
 
     func say(_ reply: String, mute: @escaping @MainActor (Bool) -> Void) {
+        guard !AVAudioSession.sharedInstance().isOtherAudioPlaying else {
+            SupportTrace.log(.voice,"其他媒体正在播放，保留文字回复并让出扬声器")
+            return
+        }
         guard enabled, progress == nil, !failed, let session = lifecycle.session else {
             SupportTrace.log(.voice,"朗读未就绪",.info,[.enabled:enabled ? 1 : 0,.pending:progress == nil ? 0 : 1,
                 .available:failed ? 0 : 1, .active:lifecycle.session == nil ? 0 : 1])
@@ -156,7 +160,8 @@ import SwiftUI
                     samples = try await voice.sound(for: ReplyPolicy.shortCue(language), language: language)
                 }
                 try Task.checkCancellation()
-                guard playbackID == id, lifecycle.accepts(session), self.player === player,
+                guard !AVAudioSession.sharedInstance().isOtherAudioPlaying,
+                      playbackID == id, lifecycle.accepts(session), self.player === player,
                       ReplyPolicy.fitsPlayback(seconds: Double(samples.count) / ReplyVoice.sampleRate, suppressesMic: suppressesMic),
                       engine?.isRunning == true, !samples.isEmpty,
                       let buffer = AVAudioPCMBuffer(pcmFormat:Self.format,frameCapacity:AVAudioFrameCount(samples.count)) else { return }

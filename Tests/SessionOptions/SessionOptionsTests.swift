@@ -29,7 +29,14 @@ import Foundation
                 case .controls:
                     let text = context!
                     precondition(text.contains("iPhone") && text.contains("720×1500"))
-                    precondition(text.contains("[[skydive:open:") == paired)
+                    precondition(!text.contains("[[skydive:open:") && text.contains("文件夹"))
+                    var quick = saved
+                    quick.opening = .quick
+                    precondition(quick.save(to:prefs))
+                    precondition(SessionPrompt.load(from:prefs).opening == .quick)
+                    let quickText = quick.context(width:720,height:1500,pairedLaunchAvailable:paired)!
+                    precondition(quickText.contains("[[skydive:open:") == paired)
+                    precondition(quickText.contains("文件夹") == !paired)
                     precondition(text.contains("computer.click") && text.contains("computer.text"))
                 case .custom:
                     precondition(context == sample)
@@ -45,6 +52,16 @@ import Foundation
         prefs.set("unknown",forKey:SessionPrompt.modeKey)
         precondition(SessionPrompt.load(from:prefs).mode == .controls)
 
+        precondition(SessionCheck.decode([:]).decision == .completed)
+        precondition(SessionCheck.decode(["outcome":NSNull()]).kind == 2)
+        precondition(SessionCheck.decode(["outcome":"not_a_verdict"]).decision == .unknown)
+        precondition(SessionCheck.decode(["outcome":["allowed":true,"denied":true]]).decision == .blocked)
+        precondition(SessionCheck.decode(["outcome":"ok","requires_user_confirmation":true]).decision == .owner)
+        precondition(SessionCheck.decode(["status":"error"]).decision == .failed)
+        precondition(SessionCheck.decode(["outcome":["verdict":"allowed"]]).decision == .allowed)
+        precondition(SessionCheck.decode(["outcome":"allowed","decision":"denied"]).decision == .blocked)
+        precondition(SessionCheck.decode(["outcome":["more":false]]).decision == .unknown)
+        precondition(SessionCheck.decode(["outcome":42]).kind == 4)
         let launch = SkydiveLaunch()
         launch.sessionChanged(true)
         precondition(!launch.reserve(now:1))

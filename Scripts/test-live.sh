@@ -9,7 +9,7 @@ cat > "$tmp/main.swift" <<'SWIFT'
 import Foundation
 import CellUse
 for paired in [true,false] {
-    let payload = SessionPrompt().session(width:720,height:1500,pairedLaunchAvailable:paired)
+    let payload = SessionPrompt(opening:.quick).session(width:720,height:1500,pairedLaunchAvailable:paired)
     let spec = payload["computer"] as! [String:Any]
     let info = payload["context"] as! String
     precondition(payload["type"] as? String == "skydive" && spec["platform"] as? String == "windows")

@@ -15,7 +15,17 @@ enum SessionPromptMode: String, CaseIterable, Sendable {
     }
 }
 
+enum AppOpening: String, CaseIterable, Sendable {
+    case desktop, quick
+    static let key = "skydive.appOpening.v1"
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .desktop
+    }
+    var title: String { self == .desktop ? "桌面点击优先" : "快速启动" }
+}
+
 struct SessionPrompt: Equatable, Sendable {
+    var opening: AppOpening = .desktop
     static let modeKey = "skydive.sessionPrompt.mode.v1"
     private static let textKey = "skydive.sessionPrompt.text.v1"
     var mode: SessionPromptMode = .controls
@@ -23,7 +33,7 @@ struct SessionPrompt: Equatable, Sendable {
 
     static func load(from defaults: UserDefaults = .standard) -> Self {
         let mode = defaults.string(forKey:modeKey).flatMap(SessionPromptMode.init(rawValue:)) ?? .controls
-        return Self(mode:mode,custom:defaults.string(forKey:textKey) ?? "")
+        return Self(opening:.load(from:defaults),mode:mode,custom:defaults.string(forKey:textKey) ?? "")
     }
 
     var canSave: Bool {
@@ -34,6 +44,7 @@ struct SessionPrompt: Equatable, Sendable {
         guard canSave else { return false }
         if custom.isEmpty { defaults.removeObject(forKey:Self.textKey) }
         else { defaults.set(custom,forKey:Self.textKey) }
+        defaults.set(opening.rawValue,forKey:AppOpening.key)
         defaults.set(mode.rawValue,forKey:Self.modeKey)
         return true
     }
@@ -49,14 +60,15 @@ struct SessionPrompt: Equatable, Sendable {
     """
     static let launch = "配对启动可用时，将 [[skydive:open:应用显示名]] 作为 computer.text 的完整内容即可打开已安装的应用。时钟、地图和 Spotify 也分别支持 [[skydive:clock]]、[[skydive:maps]]、[[skydive:spotify]]。"
     // The editable copy omits any fixed resolution so it works after rotation.
-    static var template: String { actions + "\n" + launch }
+    static let desktop = "打开应用时先看当前画面。若不在桌面，发 computer.press 的 home，再看新画面。轻点目标图标，遇到文件夹先点开再确认。找不到时翻页或用桌面搜索。每步等新画面，区分相似名称。不要发送直接启动标签。"
+    var template: String { Self.actions + "\n" + (opening == .quick ? Self.launch : Self.desktop) }
 
     func context(width:Int, height:Int, pairedLaunchAvailable:Bool) -> String? {
         switch mode {
         case .empty: return nil
         case .iphone: return Self.identity
         case .controls:
-            let base = pairedLaunchAvailable ? Self.template : Self.actions
+            let base = Self.actions + "\n" + (opening == .quick && pairedLaunchAvailable ? Self.launch : Self.desktop)
             return base + "\n初始画面为 \(width)×\(height) 像素。"
         case .custom:
             // User text is never interpolated or treated as a command by the client.

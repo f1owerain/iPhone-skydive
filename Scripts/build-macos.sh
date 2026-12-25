@@ -34,6 +34,8 @@ bash Scripts/test-direct-route.sh
 export RUSTUP_TOOLCHAIN=1.95.0
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim
+# Verify app-name filtering and the native request lifecycle before linking.
+bash Scripts/test-launch-worker.sh
 bash Scripts/build-glide-pairing.sh
 # Reuse Rust artifacts and the resolved dependency graph across both variants.
 build_device_app() {

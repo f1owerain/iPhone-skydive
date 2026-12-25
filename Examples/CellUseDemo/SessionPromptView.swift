@@ -25,6 +25,18 @@ struct SessionPromptView: View {
             if live.active {
                 Text("请先结束当前会话，再查看或修改提示词。")
             } else {
+                Section {
+                    Picker("打开应用的方式", selection: $draft.opening) {
+                        ForEach(AppOpening.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("打开应用的方式")
+                } footer: {
+                    Text(draft.opening == .desktop
+                         ? "先回主屏幕，翻页或点开文件夹，观察后轻点图标。直接启动指令不会执行。"
+                         : "允许通过已配对的本机服务按名称打开应用。不可用时仍能从桌面点按。")
+                }
                 choices
                 preview
                 if draft.mode != .custom && !draft.custom.isEmpty {
@@ -66,7 +78,7 @@ struct SessionPromptView: View {
                 Alert(title:Text("用手机操作说明覆盖当前草稿？"),
                       primaryButton:.destructive(Text("覆盖")) {
                           draft.mode = .custom
-                          draft.custom = SessionPrompt.template
+                          draft.custom = draft.template
                       },
                       secondaryButton:.cancel(Text("取消")))
             case .clear:
@@ -123,12 +135,12 @@ struct SessionPromptView: View {
             }
         case .controls:
             Section {
-                Text(verbatim:SessionPrompt.template).font(.callout).textSelection(.enabled)
+                Text(verbatim:draft.template).font(.callout).textSelection(.enabled)
                 Button("复制到自定义并编辑") { useTemplate() }
             } header: {
                 Text("手机操作说明")
             } footer: {
-                Text("建立会话时自动补充画面宽高。只有配对启动可用时才附加最后一段。")
+                Text("建立会话时自动补充画面宽高。快速启动不可用时会改用桌面点击说明。")
             }
         case .custom:
             Section {
@@ -156,9 +168,9 @@ struct SessionPromptView: View {
     }
 
     private func useTemplate() {
-        if draft.custom.isEmpty || draft.custom == SessionPrompt.template {
+        if draft.custom.isEmpty || draft.custom == draft.template {
             draft.mode = .custom
-            draft.custom = SessionPrompt.template
+            draft.custom = draft.template
         } else {
             confirmation = .replace
         }

@@ -8,6 +8,8 @@ import UIKit
 @MainActor
 final class ProbeTargetControl {
     weak var button: UIButton?
+    private(set) var swipes = 0
+    func registerSwipe() { swipes += 1 }
 
     func measure() -> ProbeTargetGeometry {
         guard let button, let window = button.window,
@@ -44,6 +46,12 @@ struct ProbeTargetButton: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject {
         var onActivate: () -> Void
         init(onActivate: @escaping () -> Void) { self.onActivate = onActivate }
+        weak var target: ProbeTargetControl?
+        @objc func received(_ pan: UIPanGestureRecognizer) {
+            guard pan.state == .ended, let view = pan.view else { return }
+            let change = pan.translation(in:view)
+            if change.x >= 18 && abs(change.y) < 12 { target?.registerSwipe() }
+        }
         @objc func tapped() { onActivate() }
     }
 
@@ -51,6 +59,12 @@ struct ProbeTargetButton: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
+        if usesBloom {
+            context.coordinator.target = control
+            let pan = UIPanGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.received(_:)))
+            pan.maximumNumberOfTouches = 1
+            button.addGestureRecognizer(pan)
+        }
         button.addTarget(context.coordinator, action: #selector(Coordinator.tapped), for: .touchUpInside)
         control.button = button
         configure(button)

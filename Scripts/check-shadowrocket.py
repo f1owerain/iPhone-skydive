@@ -46,7 +46,7 @@ def check_session_settings():
                   'case .empty: return nil', 'case .iphone: return Self.identity',
                   'static let identity = "这是一部 iPhone。"', 'var mode: SessionPromptMode = .controls',
                   'return canSave ? custom : nil', 'result["context"] = text',
-                  'pairedLaunchAvailable ? Self.template : Self.actions']:
+                  'opening == .quick && pairedLaunchAvailable ? Self.launch : Self.desktop']:
         require(token in prompt, "Unexpected session option: " + token)
     require("SessionPrompt.load()" in account and "prompt.session(" in account and
             '"context":' not in account, "Live request bypasses saved prompt options")
@@ -95,10 +95,16 @@ def check_project():
             "Missing manual switch gate or Local VPN checks")
     require("model.embeddedVPN.connect(" in panel and panel.count(".embeddedVPN.connect(") == 1,
             "Unexpected VPN start path")
+    require("private var manualSwitch = false" in panel and "manualSwitch || action == .stop" in panel and
+            "manualSwitch || request.action == .stop" in panel and "if manualSwitch { modes }" in panel,
+            "Manual VPN controls must be locked on entry and confirmed again")
+    require("guard opening == .quick" in source("Examples/CellUseDemo/GlideLive.swift") and
+            "case .unknown, .failed:" in source("Examples/CellUseDemo/GlideLive.swift"),
+            "Missing launch gating or inconclusive check handling")
     for path in (root / "Examples/CellUseDemo").glob("*.swift"):
         if path.name == "LocalVPNView.swift":
             continue
-        data = path.read_text()
+        data = path.read_text(encoding="utf-8")
         require(not any(t in data for t in (".embeddedVPN.connect(", "openInternetProxy(",
                 "startVPNTunnel(", "stopVPNTunnel(", ".embeddedVPN.recover", ".embeddedVPN.renew")),
                 "Unexpected VPN side effect: " + path.name)
@@ -114,7 +120,7 @@ def check_project():
             "Incomplete embedded target")
     require(all(t in overlay for t in ("SKYDIVE_PROXY_EXTENSION", "libSkyProxy.a", "libSkyProfiles.a")),
             "Embedded networking archive configuration missing")
-    require("@ViewBuilder\n    private var modes" in panel and "InternetChoice = .rules" in panel and "book.launch(choice)" in panel
+    require("@ViewBuilder\n    private var modes" in panel and "InternetChoice = .external" in panel and "book.launch(choice)" in panel
             and "request.launch" in panel and "if launch.scope == .local" in
             source("Sources/CellUseEmbeddedTunnel/CellUseTunnelController.swift"), "Missing manual rule selection")
     for name in ["Host", "Tunnel"]:

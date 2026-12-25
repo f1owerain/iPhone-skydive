@@ -1,5 +1,10 @@
 // Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import AVFAudio
+import CellUse
+import DeviceHubClient
+import DeviceHubCore
+import DeviceHubMedia
+import PhoneProbeCore
 import Combine
 import NetworkExtension
 import SwiftUI
@@ -145,6 +150,8 @@ struct GlideHome: View {
         if live.connected {
             if let issue = live.issue { return issue.title }
             if live.paused { return "已暂停" }
+            if live.audioInterrupted { return "音频暂挂" }
+            if live.micMuted { return "已静音，屏幕仍在共享" }
             if live.speech.playing { return "正在朗读" }
             if live.quietInput { return "未检测到声音" }
             if let note = live.note {
@@ -370,6 +377,13 @@ struct GlideHome: View {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing:10)) : AnyLayout(HStackLayout(spacing:10))
         return layout {
             if live.connected {
+                if live.streaming {
+                    Button { live.toggleMic() } label: {
+                        Image(systemName: live.micMuted ? "mic.slash.fill" : "mic.fill")
+                            .frame(width:46,height:46).background(blue.opacity(0.08),in:Circle())
+                    }
+                    .accessibilityLabel(live.micMuted ? "取消麦克风静音" : "仅静音麦克风")
+                }
                 Button {
                     if live.paused { live.resumeFromButton(model) } else { live.pause() }
                 } label: {
@@ -847,6 +861,7 @@ private struct SkydiveSettings: View {
     let live: GlideLive
     @Environment(\.dismiss) private var dismiss
     @AppStorage("skydive.shareConsent.v2") private var shortcutConsent = false
+    @AppStorage(AppOpening.key) private var opening = AppOpening.desktop
     @AppStorage(SessionPrompt.modeKey) private var promptMode = SessionPromptMode.controls
     @State private var confirmSignOut = false
     @State private var enteringReviewCode = false
@@ -892,6 +907,12 @@ private struct SkydiveSettings: View {
                     }
                 }
                 Section {
+                    NavigationLink { PhoneReadiness(model:model,live:live,account:account) } label: {
+                        settingLabel("一键授权与本机自检",icon:"checklist",color:.teal)
+                    }.disabled(live.active)
+                    NavigationLink { PairedAppsView(model:model,live:live) } label: {
+                        settingLabel("全部应用与试开",icon:"square.grid.2x2.fill",color:.indigo)
+                    }.disabled(live.active)
                     Button { destination = .phone } label: {
                         settingLabel("手机控制", icon: "iphone", color: .blue, disclosure: true)
                     }
@@ -917,6 +938,9 @@ private struct SkydiveSettings: View {
                         settingLabel("用量与历史记录", icon: "chart.bar.fill", color: .teal, disclosure: true)
                     }
                     .buttonStyle(.plain)
+                    Picker("打开应用的方式",selection:$opening) {
+                        ForEach(AppOpening.allCases,id:\.self) { Text($0.title).tag($0) }
+                    }.disabled(live.active)
                     NavigationLink { SessionPromptView(live:live) } label: {
                         HStack {
                             settingLabel("内置提示词",icon:"text.bubble.fill",color:.purple)
@@ -960,7 +984,7 @@ private struct SkydiveSettings: View {
                 } header: {
                     Text("设备检查")
                 } footer: {
-                    Text("通过当前本机通道测试屏幕采集，并在 Skydive 内轻点一次。不会启动 ChatGPT 会话。")
+                    Text("通过当前本机通道测试屏幕采集、轻点、滑动和输入，不会启动 ChatGPT 会话。")
                 }
                 Section("剪贴板") {
                     Text("为粘贴长文本或表情符号，Skydive 会在这台 iPhone 上暂存剪贴板内容。除非你复制了新内容，否则会尝试恢复原内容。")
@@ -1246,13 +1270,17 @@ private struct RunEventRow: View {
     }
 }
 
-private struct PhoneTapCheck: View {
+struct PhoneTapCheck: View {
     @AppStorage(PhoneSetupRecovery.key) private var recovery = PhoneSetupRecovery.none
     @AppStorage("glide.lastPhone") private var lastPhone: String?
     let model: ProbeModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var target = ProbeTargetControl()
+    @AppStorage("practice.lastResult.124") private var lastCheck = "未测试"
+    @State private var sample = ""
+    @State private var checkingText = false
+    @FocusState private var fieldFocused: Bool
     @State private var running = false
     @State private var passed = false
     @State private var status = ""
@@ -1285,7 +1313,7 @@ private struct PhoneTapCheck: View {
                             .font(.title.bold())
                         if !passed {
                             Text(running ? "Skydive 会自动读取此验证码，无需手动输入。"
-                                         : "请保持 iPhone 竖屏。Skydive 会自动轻点一次图标，请勿自行轻点。")
+                                         : "保持竖屏，请勿触摸。Skydive 将轻点图标、向右滑动并输入三位随机数字。")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1296,6 +1324,14 @@ private struct PhoneTapCheck: View {
                             .lineLimit(1).minimumScaleFactor(0.5)
                             .padding(.vertical, 12).padding(.horizontal, 14)
                             .background(.background, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    if checkingText {
+                        TextField("随机数字测试",text:$sample)
+                            .keyboardType(.asciiCapableNumberPad)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($fieldFocused)
+                            .autocorrectionDisabled()
+                            .privacySensitive()
                     }
                     if !status.isEmpty {
                         Text(status).accessibilityIdentifier("settings.tapResult")
@@ -1345,6 +1381,48 @@ private struct PhoneTapCheck: View {
         }
     }
 
+    @MainActor private func checkSwipeAndKeys() async throws {
+        let targetBox = target.measure()
+        guard let device = model.session, let point = targetBox.normalizedCenter,
+              let geometry = model.latestFrame?.glideGeometry, geometry.orientation == .portrait else {
+            throw CancellationError()
+        }
+        @MainActor func valid() -> Bool {
+            !Task.isCancelled && !interrupted && running && phase == .active && !model.backgrounded &&
+            !model.closing && model.readyToStream && model.session?.id == device.id &&
+            model.latestFrame?.glideGeometry == geometry
+        }
+        let initial = target.swipes
+        let x = Double(point.x), y = Double(point.y)
+        guard x + 0.09 < 1 else { throw CancellationError() }
+        try await PhoneInputDelivery.deliver(.swipe(fromX:x,fromY:y,toX:x+0.09,toY:y,duration:0.28),
+            contextIsValid:{ valid() && target.measure() == targetBox },
+            send:{ event in try await device.command(geometry.command(for:event)) })
+        for _ in 0..<20 where target.swipes == initial { try await Task.sleep(for:.milliseconds(50)) }
+        guard target.swipes > initial, valid() else { throw CancellationError() }
+        lastCheck = "轻点、滑动通过"
+        status = "正在核对随机输入…"
+        sample = ""
+        checkingText = true
+        defer { fieldFocused = false; checkingText = false; sample = "" }
+        try await Task.sleep(for:.milliseconds(150))
+        guard valid() else { throw CancellationError() }
+        fieldFocused = true
+        try await Task.sleep(for:.milliseconds(550))
+        let digits = String(Int.random(in:100...999))
+        try await PhoneInputDelivery.deliver(.typeText(digits),acknowledgesKeyRelease:true,
+            contextIsValid:{ valid() && fieldFocused },
+            send:{ event in
+                let command = try geometry.command(for:event)
+                if case .character = event {
+                    try await KeyRelease.send { try await device.command(command) }
+                } else { try await device.command(command) }
+            })
+        for _ in 0..<20 where sample != digits { try await Task.sleep(for:.milliseconds(50)) }
+        guard valid(), sample == digits else { throw CancellationError() }
+        SupportTrace.log(.touch,"本机三项练习通过",.info,[.count:3])
+    }
+
     private func check() async {
         enum TapCheckError: Error { case noFrame }
         defer { running = false }
@@ -1352,6 +1430,7 @@ private struct PhoneTapCheck: View {
             status = "请先结束当前会话再测试。"
             return
         }
+        lastCheck = "本次未通过"
         let verificationPhone = recovery == .verification ? lastPhone : nil
         let previousStart = model.localConnection.manualStartGeneration
         status = "正在连接这台 iPhone…"
@@ -1396,8 +1475,16 @@ private struct PhoneTapCheck: View {
                    model.challenge == challenge, phase == .active, !model.closing {
                     recovery = .none
                 }
-                passed = true
-                status = "已验证 Skydive 内的屏幕与触控，尚未测试其他应用。"
+                lastCheck = "轻点通过"
+                status = "已验证轻点，正在检查滑动…"
+                do {
+                    try await checkSwipeAndKeys()
+                    passed = true
+                    lastCheck = "三项通过"
+                    status = "轻点、滑动和输入均通过。跨应用与语音请在共享后另测。"
+                } catch {
+                    status = interrupted ? "已中断，未重放操作。" : lastCheck + "，其余操作未确认，请保持前台重试。"
+                }
             } else if model.lastSelfTapBlocker == "markerNotFound" {
                 status = "无法读取测试码。未发送轻点指令，请重试。"
             } else {

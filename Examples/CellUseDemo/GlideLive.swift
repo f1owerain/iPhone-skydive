@@ -169,7 +169,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     mutedByReply = track.isEnabled
                     track.isEnabled = false
                     SupportTrace.log(.audio,"朗读期间暂停麦克风发送",.info,[.wasActive:mutedByReply ? 1 : 0])
-                } else if mutedByReply && !self.needsUnmute {
+                } else if !self.needsUnmute && !self.micMuted && (mutedByReply || !track.isEnabled) {
                     if AVAudioApplication.shared.isInputMuted {
                         self.pauseForMutedInput()
                     } else {
@@ -333,6 +333,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var inputSince = 0.0
     private var inputRevision: UInt64 = 0
     @ObservationIgnored private let launcher = PairedLauncher()
+    private var opening = AppOpening.desktop
     private var failedLaunches = Set<QuickLaunch>()
     @ObservationIgnored private var displayCapture: LiveDisplayCapture?
     @ObservationIgnored private var displayCaptureFrame: RemoteDisplayFrame?
@@ -385,7 +386,54 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
     private weak var usageAccount: GlideAccount?
     private var armed = false
-    var streaming: Bool { connected && armed }
+    private(set) var micMuted = false
+    private(set) var audioInterrupted = false
+    private var otherAudio = false
+    var streaming: Bool { connected && armed && !audioInterrupted }
+
+    func toggleMic() {
+        guard streaming else { return }
+        micMuted.toggle()
+        microphone?.isEnabled = !micMuted && !speech.speakerMuted && !AVAudioApplication.shared.isInputMuted
+        SupportTrace.log(.audio,"用户切换麦克风发送",.info,[.muted:micMuted ? 1 : 0])
+    }
+
+    private func interruption(began: Bool, mayResume: Bool) {
+        guard connected, armed else { return }
+        if began {
+            guard !audioInterrupted else { return }
+            audioInterrupted = true
+            diagnostics.interruption()
+            requireNewFrame()
+            audioMonitor?.cancel()
+            speech.finish()
+            audioReady = false
+            microphone?.isEnabled = false
+            capture?.stopCapture()
+            shareAfter = .distantFuture
+            activity.update(.paused)
+            SupportTrace.log(.audio,"系统中断音频，等待系统恢复",.warning)
+            message = "系统中断音频，已暂挂共享。"
+        } else if audioInterrupted {
+            audioInterrupted = false
+            guard mayResume, !AVAudioApplication.shared.isInputMuted,
+                  displayCapture?.usable == true, let device, frameModel?.session?.id == device.id else {
+                pause()
+                message = "系统音频中断已结束。请回到 Skydive 手动继续。"
+                return
+            }
+            do {
+                try Self.activateAudio()
+                guard capture?.startCapture() == true else { audioFailed(); return }
+            } catch { audioFailed(); return }
+            requireNewFrame()
+            microphone?.isEnabled = !micMuted
+            speech.begin()
+            activity.update(.sharing)
+            monitorAudio()
+            SupportTrace.log(.audio,"系统允许继续，已恢复音频并等待新画面",.info,[.muted:micMuted ? 1 : 0])
+        }
+    }
 
     private(set) var needsUnmute = false
 
@@ -409,10 +457,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         shareAfter = Date()
         frameTime = .distantPast
         do {
-            if !speech.enabled && AVAudioSession.sharedInstance().category == .record { try PhoneMic.activate() }
-            else { try Self.activateAudio() }
+            try Self.activateAudio()
         } catch { audioFailed(); return }
-        microphone?.isEnabled = true
+        microphone?.isEnabled = !micMuted
         guard capture?.startCapture() == true else {
             recordInput()
             audioFailed()
@@ -490,6 +537,16 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     snapshot[.audioError] = capture.map { Int($0.lastStatus) } ?? 0
                     SupportTrace.log(.session,"音视频与控制采样",.info,snapshot)
                 }
+                let playing = AVAudioSession.sharedInstance().isOtherAudioPlaying
+                if otherAudio != playing {
+                    otherAudio = playing
+                    if playing { speech.interrupt() }
+                    SupportTrace.log(.audio,"其他媒体播放状态",.info,[.playing:playing ? 1 : 0])
+                }
+                if micMuted || speech.speakerMuted {
+                    health = AudioHealth(now:ProcessInfo.processInfo.systemUptime)
+                    continue
+                }
                 var measured = counters
                 measured.rawSignal = capture?.hasSignal
                 measured.deliveredFrames = capture?.deliveredFrames
@@ -529,16 +586,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                         try AVAudioSession.sharedInstance().setActive(false)
                         // Keep the alternate microphone recovery path, but permit playback
                         // when possible. If the duplex route fails, prefer working capture.
-                        if speech.enabled {
-                            do { try PhoneMic.activate(alternate:true, playback:true) }
-                            catch { try PhoneMic.activate(alternate:true) }
-                        } else {
-                            try PhoneMic.activate(alternate:true)
-                        }
-                        microphone?.isEnabled = true
+                        do { try PhoneMic.activate(alternate:true, playback:true) }
+                        catch { try Self.activateAudio() }
+                        microphone?.isEnabled = !micMuted
                         var restarted = capture?.startCapture() == true
-                        if !restarted && speech.enabled && AVAudioSession.sharedInstance().category == .playAndRecord {
-                            try PhoneMic.activate(alternate:true)
+                        if !restarted {
+                            try Self.activateAudio()
                             restarted = capture?.startCapture() == true
                         }
                         guard restarted else {
@@ -561,8 +614,22 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     }
 
     private func audioFailed() {
+        guard streaming else { return }
         connection.stage = .audioStream
-        stop("麦克风已停止发送音频。请重新开始会话。", .connectionFailed)
+        SupportTrace.log(.audio,"收音暂时不可用，保留连接等待本人继续",.warning)
+        pause()
+        message = "麦克风暂不可用。请回到 Skydive 轻点“继续”重试。"
+    }
+
+    private func requireNewFrame() {
+        launcher.cancelLaunch()
+        cancelContact()
+        transition = UUID()
+        displayCaptureFrame = nil
+        clearObservation()
+        frameTime = .distantPast
+        if streaming { shareAfter = Date() }
+        frameGate.signal()
     }
 
     private func clearObservation() {
@@ -574,12 +641,13 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     }
 
     func pause() {
-        guard streaming else { return }
+        guard connected, armed else { return }
+        audioInterrupted = false
+        armed = false
         speech.finish()
         launcher.cancelLaunch()
         transition = UUID()
         cancelContact()
-        armed = false
         paused = true
         clearObservation()
         frameGate.signal()
@@ -613,7 +681,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         frameGate.signal()
         frameTime = .distantPast
         cursor = GlideCursor(width:cursor.width,height:cursor.height)
-        if armed {
+        if streaming {
             shareAfter = Date()
             inputSince = .infinity
         }
@@ -625,6 +693,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         displayCapture?.close()
         displayCapture = nil
         displayCaptureFrame = nil
+        armed = false
         speech.finish()
         launcher.cancelLaunch()
         if let audioObserver { NotificationCenter.default.removeObserver(audioObserver) }
@@ -655,7 +724,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         clearObservation()
         let connectedAtStop = connected
         active = false; connected = false; generation = UUID()
-        armed = false; paused = false
+        armed = false; paused = false; audioInterrupted = false; micMuted = false; otherAudio = false
         audioMonitor?.cancel(); audioMonitor = nil; audioReady = false
         microphone?.isEnabled = false; microphone = nil
         transition = UUID()
@@ -700,6 +769,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         origin = ProcessInfo.processInfo.systemUptime
         recordedFirstPhoneAction = false
         failedInputs = 0; frameTime = .distantPast; lastAction = .distantPast
+        opening = AppOpening.load()
+        SupportTrace.log(.command,"本次会话快速启动",.info,[.enabled:opening == .quick ? 1 : 0])
         failedLaunches.removeAll()
         leftApp = false; checking = false; inputs = 0; receipts.removeAll()
         setScreenGeometry(geometry)
@@ -723,16 +794,13 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         audioObserver = NotificationCenter.default.addObserver(forName:AVAudioSession.interruptionNotification,
             object:AVAudioSession.sharedInstance(),queue:.main) { [weak self] note in
             guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  type == AVAudioSession.InterruptionType.began.rawValue else { return }
+                  let change = AVAudioSession.InterruptionType(rawValue:type) else { return }
+            let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let mayResume = AVAudioSession.InterruptionOptions(rawValue:options).contains(.shouldResume)
+            let began = change == .began
             Task { @MainActor in
                 guard let self, self.generation == id else { return }
-                SupportTrace.log(.audio,"系统中断音频",.warning)
-                self.diagnostics.interruption()
-                if self.streaming {
-                    self.pause()
-                    self.issue = .interrupted
-                    self.message = ControlIssue.interrupted.hint
-                }
+                self.interruption(began:began,mayResume:mayResume)
             }
         }
         run = Task {
@@ -1175,15 +1243,29 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         switch event["type"] as? String {
         case "computer.safety.started":
             SupportTrace.log(.command,"安全检查开始",.info,[.command:traceOrdinal])
-            cancelContact(); checking = true; return
+            checking = true
+            requireNewFrame()
+            return
         case "computer.safety.finished":
-            guard event["outcome"] as? String != "blocked" else {
+            let result = SessionCheck.decode(event)
+            SupportTrace.log(.command,"服务检查结果",.info,[.command:traceOrdinal,.state:result.decision.rawValue,.kind:result.kind])
+            requireNewFrame()
+            switch result.decision {
+            case .blocked:
                 SupportTrace.log(.command,"服务明确阻止操作",.warning,[.command:traceOrdinal])
                 failure = .safetyBlocked
                 throw GlideError("OpenAI 已阻止此操作。")
+            case .owner:
+                failure = .confirmation
+                throw GlideError("此请求需要你确认，操作已停止。")
+            case .unknown, .failed:
+                checking = true
+                message = "等待服务确认，已暂停操作。"
+            case .allowed, .completed:
+                if checking && streaming { message = micMuted ? "已静音，屏幕仍在共享" : "请继续说话。" }
+                checking = false
             }
-            SupportTrace.log(.command,"安全检查结束，未收到阻止标记",.info,[.command:traceOrdinal])
-            checking = false; return
+            return
         case "error":
             diagnostics.serviceError(event,arrival:arrival)
             SupportTrace.log(.session,"服务端返回错误",.error,[.command:traceOrdinal],tags:[diagnostics.lastServiceCode])
@@ -1392,6 +1474,11 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                         lastAction = Date()
                     }
                 } else if let launch {
+                    guard opening == .quick else {
+                        issue = .unsupported
+                        SupportTrace.log(.command,"桌面模式拒绝直接启动，等待新的点按指令",.info,[.command:serial])
+                        throw GlideError("请回到桌面，观察后轻点图标。")
+                    }
                     issue = checking ? .safetyCheck : .inputUnavailable
                     guard !checking, !touching, cursor.dragStart == nil, model.inputReady,
                           let device, model.session?.id == device.id, model.latestFrame.map(valid) == true,

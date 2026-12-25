@@ -47,7 +47,7 @@ struct LocalVPNView: View {
     @State private var ownStatus: NEVPNStatus?
     @State private var book = SubscriptionBook()
     @State private var importing = false
-    @AppStorage("skydive.internet.choice") private var choice: InternetChoice = .rules
+    @AppStorage("skydive.internet.choice") private var choice: InternetChoice = .external
     @AppStorage("skydive.internet.lan") private var lan: InternetPolicy.LAN = .direct
     @AppStorage("skydive.internet.dns") private var dns: InternetPolicy.DNS = .cloudflare
     @AppStorage("skydive.internet.ipv6") private var ipv6: InternetPolicy.IPv6 = .proxy
@@ -56,10 +56,13 @@ struct LocalVPNView: View {
     @AppStorage("skydive.internet.importRules") private var importRules = true
     #endif
 
+    // This is intentionally transient. Reopening settings never grants a switch.
+    @State private var manualSwitch = false
+
     private enum Action {
-        case internet
+        case internet, stop
         #if SKYDIVE_EMBEDDED_VPN
-        case start, stop
+        case start
         #endif
 
         var title: String {
@@ -67,8 +70,8 @@ struct LocalVPNView: View {
             case .internet: "切回小火箭"
             #if SKYDIVE_EMBEDDED_VPN
             case .start: "启动内置 VPN"
-            case .stop: "停止内置 VPN"
             #endif
+            case .stop: "停止内置 VPN"
             }
         }
 
@@ -77,8 +80,8 @@ struct LocalVPNView: View {
             case .internet: "将请求小火箭连接外网代理，当前本机 VPN 可能断开。手机控制需要重新验证。"
             #if SKYDIVE_EMBEDDED_VPN
             case .start: "启动前请核对所选模式。"
-            case .stop: "只停止这个版本的 Skydive 本机 VPN。需要代理时，请再手动切回小火箭。"
             #endif
+            case .stop: "只停止这个版本的 Skydive 本机 VPN。需要代理时，请再手动切回小火箭。"
             }
         }
     }
@@ -95,7 +98,7 @@ struct LocalVPNView: View {
     private var standardPeer: Bool { model.vpnPeer == TunnelConfiguration.standard.deviceAddress }
 
     private func request(_ action: Action) {
-        guard idle, model.canEditPeer, pending == nil else { return }
+        guard (manualSwitch || action == .stop), idle, model.canEditPeer, pending == nil else { return }
         do {
             let context = try ShadowrocketConnection.switchContext()
             var launch = TunnelLaunch.local
@@ -129,7 +132,7 @@ struct LocalVPNView: View {
     }
 
     private func perform(_ request: Request) {
-        guard idle, model.canEditPeer else { return }
+        guard (manualSwitch || request.action == .stop), idle, model.canEditPeer else { return }
         message = ""
         operation = Task { @MainActor in
             defer {
@@ -150,7 +153,9 @@ struct LocalVPNView: View {
                 case .internet:
                     try await model.localConnection.openInternetProxy(afterConfirmation: request.context)
                     message = "已请求打开小火箭。请确认连接状态，再查看下方的 HTTPS 检测。"
-                #if SKYDIVE_EMBEDDED_VPN
+                #if !SKYDIVE_EMBEDDED_VPN
+                case .stop: return
+                #else
                 case .start:
                     guard standardPeer else { throw TunnelError.invalidConfiguration }
                     try ChatHTTP.arm(request.launch)
@@ -263,7 +268,7 @@ struct LocalVPNView: View {
                 Text("当前模式 · " + InternetChoice(scope: scope).label + "。请先停止内置 VPN 再更改。")
             }
         }
-        if choice != .local {
+        if choice != .local && choice != .external {
             SubscriptionSection(book: book, external: choice == .external, editing: editable,
                 downloading: importing, update: updateBook, cancel: { operation?.cancel() })
         }
@@ -320,10 +325,7 @@ struct LocalVPNView: View {
             if ownStatus == .connected || ownStatus == .reasserting {
                 Button(Action.stop.title, role: .destructive) { request(.stop) }
                     .disabled(!idle || !model.canEditPeer)
-            } else if choice == .external {
-                Button(Action.internet.title) { request(.internet) }
-                    .disabled(!idle || !model.canEditPeer)
-            } else {
+            } else if manualSwitch && choice != .external {
                 Button(Action.start.title) { request(.start) }
                     .disabled(!editable || !standardPeer || (choice.needsNode && (!book.matches || book.active == nil)))
             }
@@ -362,12 +364,12 @@ struct LocalVPNView: View {
                 LabeledContent("手机控制", value: model.readyToStream ? "画面和触控已就绪" : "尚未就绪")
             }
             Button("重新检测") { refresh += 1 }.disabled(!idle)
+            Button("连接手机，暂不共享") { setup = true }
+                .disabled(!idle || !allowSetup || !model.canEditPeer)
             if echo?.verified == true {
-                Button("连接手机，暂不共享") { setup = true }
-                    .disabled(!idle || !allowSetup || !model.canEditPeer)
                 Text("回环通过后仍要验证配对。完成手机设置后，再用“测试手机控制”检查截图与轻点。")
             } else if echo != nil {
-                Text("尚未收到本机回环。请确认已开启本机 VPN，等几秒再检测。仅发现 Bonjour 服务不足以控制手机。")
+                Text("未验证到回环。可保留当前 VPN，尝试本机直连。若认证失败，请保留配对，并在网络诊断中查看失败阶段。")
             }
             if model.chatGPTUnreachable {
                 Text("当前网络无法访问 ChatGPT。仍可单独测试手机控制。请核对节点和 DNS，切换后重新检测两条路径。")
@@ -379,7 +381,13 @@ struct LocalVPNView: View {
         Form {
             if operation != nil && !downloading { ProgressView("正在处理…") }
             if !message.isEmpty { Section { Text(message) } }
-            Section("切换前准备（可选）") {
+            Section {
+                Label(manualSwitch ? "允许本页手动切换" : "保留当前 VPN",
+                      systemImage: manualSwitch ? "arrow.triangle.2.circlepath" : "lock.shield.fill")
+                Text("打开、共享、断线重试和停止都不会自动切换 VPN。使用小火箭时无需再次连接或填写订阅。")
+            }
+            checks
+            Section("配对准备（可选）") {
                 if downloading {
                     ProgressView("正在下载并校验文件…")
                     Button("取消下载", role: .cancel) { operation?.cancel() }
@@ -392,11 +400,16 @@ struct LocalVPNView: View {
                 Text("首次设置时，可在小火箭仍连接时下载。已准备好手机可跳过。仅缓存本应用的公开文件，不发起配对。设备授权时仍可能需要联网。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+            Section {
+                Toggle("本页允许手动切换 VPN", isOn: $manualSwitch)
+                    .disabled(!idle || pending != nil || !model.canEditPeer)
+            } footer: {
+                Text("仅在需要切换时打开。切换可能断开小火箭，执行前会再次确认。关闭开关不会停止已启动的隧道。")
+            }
             #if SKYDIVE_EMBEDDED_VPN
-            modes
+            if manualSwitch { modes }
             #endif
             localSection
-            checks
             #if SKYDIVE_EMBEDDED_VPN
             Section("Wi-Fi 和蜂窝数据") {
                 Text("在系统设置中允许 Skydive 使用蜂窝数据。先确认本机回环和 ChatGPT，再连接手机。切换网络后可重新检测。若仅蜂窝数据下原生验证失败，请保留配对并查看网络诊断。")
@@ -407,11 +420,11 @@ struct LocalVPNView: View {
                 Text("画面和触控就绪后，保持会话并恢复蜂窝数据。重新确认回环和 ChatGPT 均可用，再回主页手动开始共享。此方法仍需真机验证。")
             }
             #endif
-            Section("外网代理") {
+            if manualSwitch { Section("外网代理") {
                 Button(Action.internet.title) { request(.internet) }
                     .disabled(!idle || !model.canEditPeer)
                 Text("小火箭和本机 VPN 通常不能在同一部 iPhone 上同时保持连接。切回小火箭可能失去手机控制。Skydive 无法读取小火箭里的订阅和节点。")
-            }
+            } }
         }
         .navigationTitle("本机 VPN")
         .navigationBarTitleDisplayMode(.inline)
