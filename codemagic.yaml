@@ -1,0 +1,53 @@
+# Manual, unsigned alternate build. No Apple keys, publishing or automatic triggers.
+workflows:
+  skydive-124:
+    name: Skydive 124 Unsigned
+    instance_type: mac_mini_m2
+    max_build_duration: 35
+    environment:
+      xcode: "27.2"
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_ANALYTICS: "1"
+    scripts:
+      - name: Build and verify both unsigned IPAs
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          [[ "$(plutil -extract CFBundleVersion raw Config/Info.plist)" == 124 ]]
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v rg >/dev/null || brew install ripgrep
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null; then
+            brew list rustup >/dev/null 2>&1 || brew install rustup
+            export PATH="$(brew --prefix rustup)/bin:$PATH"
+          fi
+          python3 Scripts/check-shadowrocket.py
+          python3 Scripts/test-support.py
+          python3 Scripts/test-bootstrap.py
+          (
+            export MACOSX_DEPLOYMENT_TARGET=15.0
+            bash Scripts/test-session-options.sh
+            bash Scripts/test-support-log.sh
+            bash Scripts/test-ddi-prefetch.sh
+          )
+          bash Scripts/test-route-compatibility.sh
+          bash Scripts/build-macos.sh both
+          git rev-parse HEAD > .build/BUILD-INFO.txt
+          xcodebuild -version >> .build/BUILD-INFO.txt
+          xcrun --sdk iphoneos --show-sdk-version >> .build/BUILD-INFO.txt
+          xcrun swiftc --version >> .build/BUILD-INFO.txt
+          cd .build
+          personal=Skydive-zh-Hans-124-Personal-unsigned.ipa
+          embedded=Skydive-zh-Hans-124-EmbeddedVPN-unsigned.ipa
+          mv cell-use-demo-unsigned.ipa "$personal"
+          mv embedded-unsigned.ipa "$embedded"
+          unzip -tq "$personal"
+          unzip -tq "$embedded"
+          shasum -a 256 "$personal" "$embedded" > SHA256SUMS
+          cat BUILD-INFO.txt SHA256SUMS
+          zip -0 ../Skydive-124-unsigned.zip BUILD-INFO.txt SHA256SUMS "$personal" "$embedded"
+    artifacts:
+      - Skydive-124-unsigned.zip
