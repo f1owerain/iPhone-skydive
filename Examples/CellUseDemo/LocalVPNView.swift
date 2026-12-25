@@ -48,6 +48,8 @@ struct LocalVPNView: View {
     @State private var book = SubscriptionBook()
     @State private var importing = false
     @State private var checkNodes = false
+    @AppStorage("skydive.lastManualResult") private var lastResult = ""
+    @State private var recordStart = false
     @AppStorage("skydive.internet.choice") private var choice: InternetChoice = .external
     @AppStorage("skydive.internet.lan") private var lan: InternetPolicy.LAN = .direct
     @AppStorage("skydive.internet.dns") private var dns: InternetPolicy.DNS = .cloudflare
@@ -107,6 +109,10 @@ struct LocalVPNView: View {
             #if SKYDIVE_EMBEDDED_VPN
             if action == .start {
                 guard editable, standardPeer, choice != .external else { return }
+                if choice.needsNode && book.active?.kind == "trojan" && !book.verified {
+                    validateCurrent(preview: true)
+                    return
+                }
                 do { launch = try book.launch(choice) }
                 catch { message = error.localizedDescription; return }
                 launch.policy.lan = lan
@@ -159,6 +165,12 @@ struct LocalVPNView: View {
                 #else
                 case .start:
                     guard standardPeer else { throw TunnelError.invalidConfiguration }
+                    if choice.needsNode && book.active?.kind == "trojan" && !book.verified {
+                        message = "线路检查已过期。请重新检查，当前 VPN 保持不变。"
+                        return
+                    }
+                    recordStart = false
+                    saveResult("已确认启动，等待系统返回。")
                     try ChatHTTP.arm(request.launch)
                     do {
                         try await model.embeddedVPN.connect(displayName: "Skydive 本机连接", launch: request.launch,
@@ -168,10 +180,13 @@ struct LocalVPNView: View {
                         throw error
                     }
                     if request.launch.scope != .chat { ChatHTTP.clear() }
+                    recordStart = true
+                    saveResult(model.embeddedVPN.usingExistingRoute ? "已保留原回环。" : "内置 VPN 已连接，正在复查。")
                     message = model.embeddedVPN.usingExistingRoute
                         ? "发现可复用的回环，已保留原 VPN。"
                         : "内置 VPN 已连接。仍需检验回环、原生配对和画面。"
                 case .stop:
+                    recordStart = false
                     _ = try await model.embeddedVPN.refreshOwnStatus()
                     guard eligible() else { throw TunnelError.configurationInUse }
                     try model.embeddedVPN.stopOwnProfile()
@@ -184,8 +199,12 @@ struct LocalVPNView: View {
                 message = "操作已取消。请核对系统 VPN 状态。"
             } catch let error as TunnelError {
                 message = error.localizedDescription
+                #if SKYDIVE_EMBEDDED_VPN
+                if request.action == .start { saveResult("内置 VPN 启动未完成，请检查手机控制路径。") }
+                #endif
             } catch {
                 #if SKYDIVE_EMBEDDED_VPN
+                if request.action == .start { saveResult("系统无法启动内置 VPN。") }
                 message = request.action == .internet ? "请手动打开小火箭。" :
                     "系统未完成 VPN 操作。请检查是否批准配置，以及主应用和扩展的网络扩展签名权限。"
                 #else
@@ -240,6 +259,9 @@ struct LocalVPNView: View {
         filesReady = prepared
         path = available
         echo = result
+        #if SKYDIVE_EMBEDDED_VPN
+        completeRecord()
+        #endif
     }
 
     #if SKYDIVE_EMBEDDED_VPN
@@ -247,18 +269,52 @@ struct LocalVPNView: View {
         idle && model.canEditPeer && (ownStatus == .invalid || ownStatus == .disconnected)
     }
 
-    private func updateBook() {
+    private func saveResult(_ result: String) {
+        lastResult = Date.now.formatted(date: .omitted, time: .shortened) + " · " + result
+    }
+
+    private func completeRecord() {
+        guard recordStart, let echo, !model.checkingVPN, operation == nil, phase == .active else { return }
+        recordStart = false
+        saveResult("内置 VPN " + ownLabel + " · " + echo.label + " · ChatGPT " + model.chatGPTReachability.label)
+        SupportTrace.log(.vpn, "手动启动后复查", .info, [.ready: echo.verified ? 1 : 0, .accepted: model.chatGPTReachability == .reachable ? 1 : 0])
+    }
+
+    private func updateBook(_ automatic: Bool) {
         guard editable, pending == nil else { return }
         importing = true
         operation = Task { @MainActor in
             defer { operation = nil; importing = false }
-            await book.update()
+            await book.update(automatic: automatic)
         }
+    }
+
+    private func validateCurrent(preview: Bool) {
+        guard editable, pending == nil else { return }
+        importing = true
+        operation = Task { @MainActor in
+            await book.checkCurrent(allowOthers: !preview)
+            operation = nil
+            importing = false
+            guard !Task.isCancelled, editable else { return }
+            if preview && book.verified { request(.start) }
+            else if preview { message = book.review }
+        }
+    }
+
+    // A separate, explicit tap previews the normal foreground confirmation.
+    private func previewRules() {
+        guard editable, standardPeer, pending == nil else { return }
+        guard book.verified else { validateCurrent(preview: false); return }
+        manualSwitch = true
+        choice = .rules
+        request(.start)
     }
 
     private var nodeImport: some View {
         SubscriptionSection(book: book, external: false, editing: editable,
-            downloading: importing, update: updateBook, cancel: { operation?.cancel() })
+            downloading: importing, update: updateBook, review: { validateCurrent(preview: false) },
+            useVerified: previewRules, cancel: { operation?.cancel() })
     }
 
     @ViewBuilder
@@ -371,14 +427,19 @@ struct LocalVPNView: View {
             Button("重新检测") { refresh += 1 }.disabled(!idle)
             Button("连接手机，暂不共享") { setup = true }
                 .disabled(!idle || !allowSetup || !model.canEditPeer)
-            if echo?.verified == true {
+            if model.readyToStream && model.chatGPTReachability == .reachable && !model.checkingVPN {
+                Label("画面、触控和网站检查通过。回首页即可尝试共享。", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            } else if echo?.verified == true && model.chatGPTUnreachable {
+                Text("本机回环正常，ChatGPT 连接失败。保留配对，先处理外网。")
+            } else if echo?.verified == true {
                 Text("回环通过后仍要验证配对。完成手机设置后，再用“测试手机控制”检查截图与轻点。")
-            } else if echo != nil {
-                Text("未验证到回环。可保留当前 VPN，尝试本机直连。若认证失败，请保留配对，并在网络诊断中查看失败阶段。")
+            } else if echo != nil && !model.readyToStream {
+                Text("当前 VPN 没有提供可用回环。可尝试连接手机。若仍报 LINK-01，保留配对。更换外网节点无法增加回环，小火箭 2.2.94 已有此反馈。")
             }
-            if model.chatGPTUnreachable {
-                Text("当前网络无法访问 ChatGPT。仍可单独测试手机控制。请核对节点和 DNS，切换后重新检测两条路径。")
-            }
+            #if SKYDIVE_EMBEDDED_VPN
+            if !lastResult.isEmpty { Text("上次手动操作 · " + lastResult).font(.footnote).foregroundStyle(.secondary) }
+            #endif
         }
     }
 
@@ -392,6 +453,18 @@ struct LocalVPNView: View {
                 Text("打开、共享、断线重试和停止都不会自动切换 VPN。使用小火箭时无需再次连接或填写订阅。")
             }
             checks
+            #if SKYDIVE_EMBEDDED_VPN
+            if !manualSwitch && (ownStatus == .invalid || ownStatus == .disconnected) {
+                Section {
+                    Button(checkNodes ? "收起备用线路" : "检查备用线路（不切换 VPN）") {
+                        checkNodes.toggle()
+                    }.disabled(!idle || pending != nil)
+                    if checkNodes { Text("可直接粘贴原订阅。无需修改小火箭或复制节点。只有手动确认后才会切换。") }
+                }
+                if checkNodes { nodeImport }
+            }
+            #endif
+            localSection
             Section("配对准备（可选）") {
                 if downloading {
                     ProgressView("正在下载并校验文件…")
@@ -413,17 +486,7 @@ struct LocalVPNView: View {
             }
             #if SKYDIVE_EMBEDDED_VPN
             if manualSwitch { modes }
-            else {
-                Section {
-                    Button(checkNodes ? "收起节点导入" : "检查订阅或单节点（不切换 VPN）") {
-                        checkNodes.toggle()
-                    }.disabled(!idle || pending != nil)
-                    if checkNodes { Text("导入只检查配置格式。不会启动 VPN、连接节点或进行测速。") }
-                }
-                if checkNodes { nodeImport }
-            }
             #endif
-            localSection
             #if SKYDIVE_EMBEDDED_VPN
             Section("Wi-Fi 和蜂窝数据") {
                 Text("在系统设置中允许 Skydive 使用蜂窝数据。先确认本机回环和 ChatGPT，再连接手机。切换网络后可重新检测。若仅蜂窝数据下原生验证失败，请保留配对并查看网络诊断。")
@@ -452,8 +515,16 @@ struct LocalVPNView: View {
             NavigationStack { PhoneSetup(model: model) }
         }
         .task(id: refresh) { await inspect() }
+        #if SKYDIVE_EMBEDDED_VPN
+        .onChange(of: model.checkingVPN) { _, busy in
+            if !busy { completeRecord() }
+        }
+        #endif
         .onChange(of: phase) { _, next in
             if next == .background { pending = nil }
+            #if SKYDIVE_EMBEDDED_VPN
+            if next == .background && importing { operation?.cancel() }
+            #endif
             if next == .active { refresh += 1 }
         }
         .onDisappear { pending = nil; operation?.cancel() }

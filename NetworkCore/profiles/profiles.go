@@ -41,6 +41,10 @@ type List struct {
 	SkippedRules int    `json:"skippedRules"`
 	Nodes        []Node `json:"nodes"`
 	Skipped      int    `json:"skipped"`
+	Enforced     int    `json:"enforced,omitempty"`
+	Blocked      int    `json:"blocked,omitempty"`
+	Unsupported  int    `json:"unsupported,omitempty"`
+	Duplicates   int    `json:"duplicates,omitempty"`
 }
 
 var uuid = regexp.MustCompile("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -111,16 +115,43 @@ func decode64(v string) []byte {
 	return nil
 }
 
+func skipOption(k string) bool {
+	switch strings.ToLower(k) {
+	case "skip-cert-verify", "skipcertverify", "allowinsecure", "insecure", "allow-insecure", "tlsallowinsecure":
+		return true
+	}
+	return false
+}
+
+func disablesName(k string) bool {
+	return strings.EqualFold(k, "disable-sni") || strings.EqualFold(k, "disableSNI")
+}
+
 func rejectsTLS(r Map) bool {
 	for k, v := range r {
-		switch strings.ToLower(k) {
-		case "skip-cert-verify", "skipcertverify", "allowinsecure", "insecure", "allow-insecure", "tlsallowinsecure", "disable-sni":
+		if skipOption(k) || disablesName(k) {
 			if truth(strings.TrimSpace(text(v))) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// Only at the import boundary. The extension's Clean still rejects untrusted
+// flags even if the caller hands it a raw payload instead of an imported one.
+func enforceTrojan(r Map) bool {
+	if !strings.EqualFold(text(r["type"]), "trojan") {
+		return false
+	}
+	enforced := false
+	for k, v := range r {
+		if skipOption(k) {
+			enforced = enforced || truth(strings.TrimSpace(text(v)))
+			delete(r, k)
+		}
+	}
+	return enforced
 }
 
 func transport(raw string) string {
@@ -359,9 +390,14 @@ func uri(line string) Map {
 	if err != nil {
 		return nil
 	}
+	strict := false
 	for key, values := range q {
 		for _, v := range values {
 			if rejectsTLS(Map{key: v}) {
+				if kind == "trojan" && skipOption(key) {
+					strict = true
+					continue
+				}
 				return Map{"skip-cert-verify": true}
 			}
 		}
@@ -370,6 +406,9 @@ func uri(line string) Map {
 		return nil
 	}
 	r := Map{"type": kind, "name": first(u.Fragment, q.Get("remarks")), "server": u.Hostname(), "port": u.Port(), "sni": first(q.Get("sni"), q.Get("peer"), q.Get("host")), "client-fingerprint": q.Get("fp"), "flow": q.Get("flow"), "tls": truth(q.Get("tls")) || q.Get("security") == "tls" || q.Get("security") == "reality", "encryption": q.Get("encryption")}
+	if strict {
+		r["skip-cert-verify"] = true
+	}
 	user := u.User.Username()
 	pass, has := u.User.Password()
 	if kind == "ss" || kind == "vmess" {
@@ -458,21 +497,21 @@ func Parse(b []byte) (result List) {
 		return failed("page", 0)
 	}
 	seen := map[string]bool{}
-	tlsBlocked, incompatibleTransport := 0, 0
 	add := func(raw Map) {
 		if len(result.Nodes) >= MaxChoices {
 			result.Skipped++
 			return
 		}
+		enforced := enforceTrojan(raw)
 		clean := Clean(raw)
 		if clean == nil {
 			if rejectsTLS(raw) {
-				tlsBlocked++
+				result.Blocked++
 			} else if strings.EqualFold(text(raw["type"]), "trojan") {
 				switch transport(text(raw["network"])) {
 				case "tcp", "ws", "grpc":
 				default:
-					incompatibleTransport++
+					result.Unsupported++
 				}
 			}
 			result.Skipped++
@@ -486,10 +525,14 @@ func Parse(b []byte) (result List) {
 		sum := sha256.Sum256(payload)
 		key := hex.EncodeToString(sum[:])
 		if seen[key] {
+			result.Duplicates++
 			result.Skipped++
 			return
 		}
 		seen[key] = true
+		if enforced {
+			result.Enforced++
+		}
 		name := strings.TrimSpace(text(raw["name"]))
 		if name == "" || !safe(name) || len(name) > 160 || strings.Contains(name, "://") {
 			name = fmt.Sprintf("%s %d", strings.ToUpper(text(clean["type"])), len(result.Nodes)+1)
@@ -550,16 +593,19 @@ func Parse(b []byte) (result List) {
 		}
 	}
 	if len(result.Nodes) == 0 {
+		result.Nodes = []Node{}
+		result.Rules = []byte("[]")
 		switch {
-		case tlsBlocked > 0:
-			return failed("tls", result.Skipped)
-		case incompatibleTransport > 0:
-			return failed("transport", result.Skipped)
+		case result.Blocked > 0:
+			result.Failure = "tls"
+		case result.Unsupported > 0:
+			result.Failure = "transport"
 		case result.Skipped > 0 && (bytes.Contains(b, []byte("://")) || yamlKeys.Match(b) || bytes.Contains(bytes.ToLower(b), []byte("[proxy]"))):
-			return failed("filtered", result.Skipped)
+			result.Failure = "filtered"
 		default:
-			return failed("format", result.Skipped)
+			result.Failure = "format"
 		}
+		return
 	}
 	result.Rules, result.RuleCount, result.SkippedRules = Normalize(lines)
 	return

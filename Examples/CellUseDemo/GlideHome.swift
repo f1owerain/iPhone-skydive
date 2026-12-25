@@ -73,6 +73,8 @@ struct GlideHome: View {
     @State private var showAccessConfirmation = false
     @State private var login: Task<Void,Never>?
     @State private var settings = false
+    @State private var connectionHelp = false
+    @State private var pictureGuide = false
     @State private var compose = false
     @State private var draftText = ""
     @State private var initialText = ""
@@ -110,7 +112,13 @@ struct GlideHome: View {
     }
 
     private func checkAccess(retry: Bool = false) async {
-        if await account.checkAccess() != nil, retry { live.clearSessionMessage() }
+        guard let result = await account.checkAccess(), !Task.isCancelled else { return }
+        if result == .unknown && account.accessFailure == .malformed &&
+            !account.requiresAccessRecheck && !account.skydiveAccessDenied {
+            // Keep the unknown state. Service authorization remains mandatory.
+            account.continueWithoutCheck()
+        }
+        if retry { live.clearSessionMessage() }
     }
 
     private func recheckDeniedAccess() async {
@@ -212,6 +220,9 @@ struct GlideHome: View {
         if account.needsAccessDecision {
             return "请检查网络后重试。如果选择继续，Skydive 会在会话开始时验证访问权限。"
         }
+        if account.availability == .unknown && account.accessFailure == .malformed && !canStart {
+            return "可继续设置手机。开始会话时，服务端会确认账号权限。"
+        }
         return canStart ? "会话期间，ChatGPT 可以听到你的声音并看到你的屏幕。" : "设置屏幕共享和触控功能。"
     }
     private var showsReply: Bool {
@@ -234,7 +245,7 @@ struct GlideHome: View {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
         SupportTrace.log(.app,"前台收到操作按钮或快捷指令请求",.info,
             [.active:live.active ? 1 : 0,.pending:reconnect != nil ? 1 : 0,.confirmed:shortcutConsent ? 1 : 0])
-        guard !live.active, reconnect == nil, !account.busy, !setup, !localTest,
+        guard !live.active, reconnect == nil, !account.busy, !setup, !localTest, !pictureGuide, !connectionHelp,
               !share, !explainNotifications, !resumeAfterNotifications, !inbox.presented, page == nil else { return }
         account.restoreIfNeeded()
         guard !account.skydiveAccessDenied, !account.needsAccessDecision, !needsInitialCheck else { return }
@@ -695,6 +706,19 @@ struct GlideHome: View {
                         }
                     }
                 }
+                if !live.active && reconnect == nil && account.signedIn && !account.busy && !account.checkingAccess {
+                    HStack(spacing: 22) {
+                        Button { connectionHelp = true } label: {
+                            Label("连接助手", systemImage: "network")
+                        }
+                        if !model.hasSession && !account.skydiveAccessDenied && !account.needsAccessDecision &&
+                            !account.requiresAccessRecheck && !needsInitialCheck {
+                            Button { pictureGuide = true } label: {
+                                Label("看图指导", systemImage: "photo")
+                            }
+                        }
+                    }.frame(minHeight: 44)
+                }
                 if !live.active && choosingLogin {
                     Button("改用验证码登录") { startLogin(usingCode:true) }
                         .font(.subheadline).frame(minHeight:44).padding(.top,8)
@@ -823,6 +847,16 @@ struct GlideHome: View {
                 SessionNotifications()
                     .toolbar { Button("完成") { showNotifications = false } }
             }.presentationDetents([.medium,.large])
+        }
+        .sheet(isPresented: $pictureGuide) {
+            PictureGuideView(account: account)
+        }
+        .sheet(isPresented: $connectionHelp) {
+            NavigationStack {
+                LocalVPNView(model: model, allowSetup: !live.active && !account.skydiveAccessDenied &&
+                    !account.needsAccessDecision && !account.needsInitialCheck(returning: returning))
+                .toolbar { Button("完成") { connectionHelp = false } }
+            }
         }
         .sheet(isPresented:$settings) {
             SkydiveSettings(model:model,account:account,live:live)

@@ -32,7 +32,7 @@ proxies:
 rules:
  - MATCH,DIRECT`)
 	list := Parse(data)
-	if len(list.Nodes) != 3 || list.Skipped != 4 || list.Nodes[0].Name != "香港 1" || list.Nodes[1].UDP {
+	if len(list.Nodes) != 4 || list.Skipped != 3 || list.Enforced != 1 || list.Nodes[0].Name != "香港 1" || list.Nodes[1].UDP {
 		t.Fatalf("accepted %d skipped %d", len(list.Nodes), list.Skipped)
 	}
 	for _, n := range list.Nodes {
@@ -72,7 +72,7 @@ func TestStandardAndShadowrocket(t *testing.T) {
 }
 func TestRejectUnsafe(t *testing.T) {
 	for _, bad := range []string{
-		"trojan://a@localhost:443", "trojan://a@10.7.0.1:443", "trojan://a@[::1]:443", "trojan://a@edge.example:99999", "trojan://a@edge.example:443?allowInsecure=1",
+		"trojan://a@localhost:443", "trojan://a@10.7.0.1:443", "trojan://a@[::1]:443", "trojan://a@edge.example:99999", "trojan://a@edge.example:443?disable-sni=1",
 		"trojan://a@edge.example:443?type=ws&path=/%0d%0A",
 		"vless://" + testID + "@edge.example:443?security=none",
 		"ss://x@edge.example:443?plugin=unknown", "proxies: [bad]", "{", "<html>error</html>", strings.Repeat("a", MaxBody+1),
@@ -133,8 +133,8 @@ func TestFailureDiagnostics(t *testing.T) {
 	for _, tc := range []struct{ source, code string }{
 		{"", "empty"}, {"<html>demo</html>", "page"}, {"\xff", "encoding"},
 		{"{", "format"}, {`{"message":"demo"}`, "noProxies"}, {"proxy-providers: {demo: {type: http}}", "providers"},
-		{demoLink + "&allowInsecure=1", "tls"}, {demoLink + "&insecure=0&insecure=1", "tls"},
-		{demoYAML[:len(demoYAML)-1] + ", skip-cert-verify: true}", "tls"},
+		{demoLink + "&disable-sni=1", "tls"}, {demoLink + "&insecure=1&disableSNI=1", "tls"},
+		{demoYAML[:len(demoYAML)-1] + ", disable-sni: true}", "tls"},
 		{demoLink + "&type=quic", "transport"}, {demoLink + "&plugin=demo", "filtered"},
 		{"trojan://demo@127.0.0.1:443", "filtered"}, {strings.Repeat("X", MaxBody+1), "limit"},
 	} {

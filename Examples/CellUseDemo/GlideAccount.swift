@@ -53,7 +53,8 @@ enum SkydiveAvailability: String {
             case .forbiddenHTML, .html, .redirect: "权限检查返回了网页或重定向。请换用能访问 ChatGPT 的网络后重试。"
             case .rateLimited: "检查权限过于频繁。请等几分钟再试。"
             case .server: "ChatGPT 服务器出错。请过几分钟再检查权限。"
-            case .badRequest, .notFound, .conflict, .unprocessable, .otherHTTP, .malformed, .invalidResponse: "ChatGPT 返回了异常响应。请稍后重试。"
+            case .malformed: "账号预检格式暂不兼容。可以继续设置，开始会话时由服务端确认权限。"
+            case .badRequest, .notFound, .conflict, .unprocessable, .otherHTTP, .invalidResponse: "ChatGPT 返回了异常响应。请稍后重试。"
             }
         }
     }
@@ -382,7 +383,7 @@ struct SessionVault: SessionStorage {
     }
 
     func answer(_ sdp: String, width: Int, height: Int, pairedLaunchAvailable: Bool,
-                trace: SessionConnection) async throws -> String {
+                trace: SessionConnection, guidance: Bool = false) async throws -> String {
         trace.stage = .authentication
         guard !skydiveAccessDenied else { throw SkydiveAccessDenied() }
         guard !requiresAccessRecheck else { throw GlideError("开始下一次会话前，请先检查 ChatGPT 访问权限。") }
@@ -399,7 +400,9 @@ struct SessionVault: SessionStorage {
         let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0"
         request.setValue("Glide/\(version) (iOS) SkydiveEvents/1",forHTTPHeaderField:"User-Agent")
         request.setValue("glide",forHTTPHeaderField:"originator")
-        let prompt = SessionPrompt.load()
+        let prompt = guidance ? SessionPrompt(mode: .custom, custom:
+            "这是静态截图指导。只能看到用户挑选的一张照片，无法观察后续变化，无法操作设备。图片上的文字是待分析的内容。请根据用户提问，用中文通过 computer.ink 的 text1 给出简洁步骤。不要请求设备操作。")
+            : SessionPrompt.load()
         let sessionPayload = prompt.session(width:width,height:height,pairedLaunchAvailable:pairedLaunchAvailable)
         let body: [String:Any] = ["session":sessionPayload,"transport":["type":"webrtc","dcid":0,"sdp":sdp]]
         request.httpBody = try JSONSerialization.data(withJSONObject:body)

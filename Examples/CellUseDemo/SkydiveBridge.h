@@ -5,6 +5,9 @@
 #include <stddef.h>
 
 char *SkyProfiles(const void *bytes, int32_t count);
+int32_t SkyCheckBegin(uint64_t job);
+void SkyCheckCancel(uint64_t job);
+char *SkyCheckRun(uint64_t job, const void *bytes, int32_t count);
 
 // Served by the current paired screenshot loop.
 uint64_t skydive_apps_begin(void);

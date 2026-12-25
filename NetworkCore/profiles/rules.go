@@ -151,7 +151,7 @@ func readSR(l string) Map {
 			if !strings.EqualFold(v, "none") {
 				return nil
 			}
-		case "tls", "password", "uuid", "skip-cert-verify", "allow-insecure", "plugin", "network":
+		case "tls", "password", "uuid", "skip-cert-verify", "allow-insecure", "plugin", "network", "allowinsecure", "skipcertverify", "insecure", "tlsallowinsecure", "disable-sni", "disablesni":
 			if _, exists := m[k]; exists {
 				return nil
 			}

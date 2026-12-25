@@ -85,6 +85,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 @MainActor @Observable final class GlideLive {
     let speech = SpokenReplies()
     private static let ssl: Void = { RTCInitializeSSL() }()
+    static func prepareRTC() { _ = ssl }
     @ObservationIgnored private var capture: SkydiveAudio?
     @ObservationIgnored private var callFactory: RTCPeerConnectionFactory?
     private(set) var active = false {
@@ -960,7 +961,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         }
     }
 
-    private static func activateAudio() throws {
+    static func activateAudio() throws {
         let audio = AVAudioSession.sharedInstance()
         try audio.setCategory(.playAndRecord,mode:.default,options:[.defaultToSpeaker,.allowBluetoothHFP,.mixWithOthers])
         try? audio.setPreferredSampleRate(48000)
