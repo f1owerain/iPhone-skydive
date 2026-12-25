@@ -73,6 +73,9 @@ struct GlideHome: View {
     @State private var showAccessConfirmation = false
     @State private var login: Task<Void,Never>?
     @State private var settings = false
+    @State private var compose = false
+    @State private var draftText = ""
+    @State private var initialText = ""
     @State private var showSignInDetails = false
     @State private var showNotifications = false
     @State private var returnedFromSession = false
@@ -240,6 +243,10 @@ struct GlideHome: View {
             problem = canStart ? "设置已关闭。准备好后请轻点“开始共享”。" : ""
             return
         }
+        guard !compose, initialText.isEmpty, live.startApp == nil else {
+            problem = "请核对起始应用和待发文字，手动开始共享。"
+            return
+        }
         beginSharing(fromShortcut:true)
     }
 
@@ -332,7 +339,8 @@ struct GlideHome: View {
                     if !model.closing { await model.stop() }
                     return
                 }
-                live.start(model,account,meter:meter,tappedAt:tap)
+                live.start(model,account,meter:meter,tappedAt:tap,firstText:initialText)
+                initialText = ""
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 defer { restoreFailed = !problem.isEmpty && !Task.isCancelled }
@@ -370,6 +378,64 @@ struct GlideHome: View {
             else { expandedReply = PresentedReply(text:note.text) }
         } else {
             inbox.open(inbox.items.first?.id)
+        }
+    }
+
+    @ViewBuilder private var instructionControls: some View {
+        if live.streaming || (!live.active && account.signedIn && canStart && reconnect == nil) {
+            Button {
+                draftText = live.active ? "" : initialText
+                compose = true
+            } label: {
+                Label(live.active ? (live.waitingForText ? "文字待发 · 查看" : "发送文字指令") :
+                        (initialText.isEmpty ? "说话或打字 · 起始画面" : "已准备首条文字指令"),
+                      systemImage:"keyboard")
+                    .font(.subheadline).frame(minHeight:40)
+            }
+        }
+    }
+
+    private var instructionPanel: some View {
+        NavigationStack {
+            Form {
+                if !live.active {
+                    Section("起始画面") {
+                        NavigationLink {
+                            PairedAppsView(model:model,live:live)
+                        } label: {
+                            LabeledContent("选择",value:live.startApp ?? "手机桌面")
+                        }
+                        Text("共享获准并取得新画面后，仅尝试打开一次。指定起点不改变之后的桌面点击偏好。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    TextField("例如，打开计算器，算 36 加 27",text:$draftText,axis:.vertical)
+                        .lineLimit(3...7)
+                        .autocorrectionDisabled()
+                        .privacySensitive()
+                        .onChange(of:draftText) { _, text in
+                            if text.count > 1600 { draftText = String(text.prefix(1600)) }
+                        }
+                    if live.active && live.waitingForText {
+                        Button("取消待发指令",role:.destructive) { live.cancelText(); compose = false }
+                    }
+                } header: { Text(live.active ? "文字指令" : "首条文字指令（可选）") } footer: {
+                    Text(live.active ? "共享中的文字和键盘可能在画面中可见。点待发后请手动返回目标应用，取得新画面后仅提交一次。请勿输入敏感信息。" : "仅保留在本次应用进程中。开始共享并切到目标画面后发送至 OpenAI。留空可只用语音。")
+                }
+                if !live.active { NavigationLink("预览语音练习场") { VoicePracticePreview() } }
+            }
+            .navigationTitle("说话或打字")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { compose = false } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button(live.active ? "设为待发" : "完成") {
+                        if live.active { live.queueText(draftText) } else { initialText = draftText }
+                        compose = false
+                    }.disabled(live.active && (!live.streaming || draftText.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty))
+                }
+            }
         }
     }
 
@@ -645,7 +711,9 @@ struct GlideHome: View {
                 if !live.active && reconnect == nil && account.signedIn && canStart {
                     Button("如何共享屏幕") { sharingGuide = true }.font(.footnote)
                 }
+                instructionControls
                 if live.streaming {
+                    CallIndicators(live:live)
                     Label(live.micMuted || live.speech.speakerMuted ? "正在共享屏幕 · 麦克风已暂停" : "正在向 OpenAI 共享屏幕和麦克风音频",systemImage:"dot.radiowaves.left.and.right")
                         .font(.footnote).foregroundStyle(ink.opacity(0.75)).padding(.top,18)
                 } else if !live.active && account.signedIn && canStart && reconnect == nil && !account.skydiveAccessDenied && !account.needsAccessDecision {
@@ -658,7 +726,7 @@ struct GlideHome: View {
                 }
                 Color.clear.frame(height:compact ? 12 : 30).accessibilityHidden(true)
             }.padding(.horizontal,24)
-            if offerSessionTest || choosingLogin || resumingSetup || connectedBeforeSetup || account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
+            if live.active || account.signedIn || offerSessionTest || choosingLogin || resumingSetup || connectedBeforeSetup || account.skydiveAccessDenied || account.needsAccessDecision || showVPNWarning || textSize.isAccessibilitySize || (UIDevice.current.userInterfaceIdiom == .pad && compact) {
                 ScrollView { content.frame(minHeight:geo.size.height) }
                     .scrollBounceBehavior(.basedOnSize)
             } else {
@@ -666,6 +734,7 @@ struct GlideHome: View {
             }
         }
         .coordinateSpace(name:"home")
+        .sheet(isPresented:$compose,onDismiss:{ draftText = "" }) { instructionPanel }
         .task(id:account.availability) {
             guard account.availability == .available else {
                 showAccessConfirmation = false
@@ -692,11 +761,15 @@ struct GlideHome: View {
             if url == SkydiveAttributes.replyURL { openLiveReply() }
         }
         .onChange(of:live.active) { _, active in
-            if !active { returnedFromSession = false }
+            if !active { returnedFromSession = false; compose = false; draftText = "" }
         }
         .onChange(of:account.signedIn) { _, signedIn in
             SupportTrace.log(.account,"登录状态变化",.info,[.signedIn:signedIn ? 1 : 0])
             if !signedIn {
+                initialText = ""
+                draftText = ""
+                live.startApp = nil
+                compose = false
                 restoreFailed = false
                 inbox.presented = false
                 inbox.clear()

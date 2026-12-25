@@ -167,6 +167,10 @@ import UserNotifications
 
     var body: some View {
         List {
+            Section("下次共享起点") {
+                LabeledContent("当前选择",value:live.startApp ?? "手机桌面")
+                Button("从手机桌面开始") { live.startApp = nil }.disabled(live.active)
+            }
             Section {
                 Button(names.isEmpty ? "读取本机应用" : "刷新列表") { perform(nil) }
                     .disabled(!eligible || operation != nil)
@@ -177,16 +181,17 @@ import UserNotifications
             }
             ForEach(names.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) },id:\.self) { name in
                 Button { selection = name } label: {
-                    HStack { Text(verbatim:name).foregroundStyle(.primary); Spacer(); Text("试开") }
+                    HStack { Text(verbatim:name).foregroundStyle(.primary); Spacer(); Text("选择或试开") }
                 }.disabled(!eligible || operation != nil)
             }
         }
         .searchable(text:$query,prompt:"按应用名称搜索")
         .navigationTitle("全部应用与试开")
         .privacySensitive()
-        .confirmationDialog("试开选中的应用？",isPresented:Binding(get:{ selection != nil },set:{ if !$0 { selection = nil } }),
+        .confirmationDialog("如何使用这个应用？",isPresented:Binding(get:{ selection != nil },set:{ if !$0 { selection = nil } }),
                             titleVisibility:.visible,presenting:selection) { name in
-            Button("打开 \(name)") { perform(name) }
+            Button("设为下次共享起点") { if eligible { live.startApp = name } }
+            Button("立即试开") { perform(name) }
             Button("取消",role:.cancel) {}
         }
         .onChange(of:phase) { _, next in
@@ -198,5 +203,55 @@ import UserNotifications
         }
         .onChange(of:live.active) { _, active in if active { cancel(); names = [] } }
         .onDisappear { cancel(); names = [] }
+    }
+}
+
+@MainActor struct CallIndicators: View {
+    let live: GlideLive
+    var body: some View {
+        TimelineView(.periodic(from:.now,by:1)) { _ in
+            VStack(spacing:5) {
+                HStack(spacing:10) {
+                    Text(live.startedAt,style:.timer).monospacedDigit().fixedSize()
+                    Text("操作 \(live.inputs) 步")
+                }
+                HStack(spacing:10) {
+                    status("建会",live.connected)
+                    status("指令",live.channelReady)
+                    status("麦克风",live.audioReady && !live.micMuted && !live.speech.speakerMuted)
+                    status("画面",live.hasNewFrame)
+                }
+            }.font(.caption)
+        }
+    }
+    private func status(_ name: String, _ ready: Bool) -> some View {
+        Label(name,systemImage:ready ? "checkmark.circle.fill" : "circle.dashed")
+            .foregroundStyle(ready ? Color.green : Color.secondary)
+            .accessibilityLabel(name + (ready ? "已就绪" : "未就绪"))
+    }
+}
+
+struct VoicePracticePreview: View {
+    @State private var digits = Array(0...9).shuffled()
+    @State private var selected = ""
+    @State private var draft = ""
+    var body: some View {
+        Form {
+            Section("先试一试") {
+                Text("随便选一个数字，再输入一行草稿。这里仅供本机预览，不会开始共享。")
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:5)) {
+                    ForEach(digits,id:\.self) { value in
+                        Button(String(value)) { selected = String(value) }
+                            .buttonStyle(.bordered).frame(minHeight:44)
+                    }
+                }
+                LabeledContent("当前数字",value:selected.isEmpty ? "未选择" : selected)
+                TextField("练习草稿",text:$draft).privacySensitive()
+                Button("重新排列并清空") { digits.shuffle(); draft = ""; selected = "" }
+            }
+            Section("跨应用语音练习") {
+                Text("实时会话中不允许助手点按自己的控制页。请用计算器练习按数字，用空白备忘录练习输入。")
+            }
+        }.navigationTitle("语音练习场")
     }
 }

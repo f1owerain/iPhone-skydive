@@ -15,6 +15,25 @@ enum SessionPromptMode: String, CaseIterable, Sendable {
     }
 }
 
+/// One-shot text for this call. No draft or request IDs are persisted.
+struct TypedInstruction {
+    private var pending: String?
+    var prepared: Bool { pending != nil }
+
+    mutating func discard() { pending = nil }
+    mutating func set(_ raw: String) {
+        let text = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        pending = text.isEmpty || text.count > 1600 ? nil : text
+    }
+    mutating func take() -> [String:String]? {
+        guard let text = pending else { return nil }
+        pending = nil
+        return ["type":"input.text.append","source":"typed","text":text,
+                "submission_id":UUID().uuidString,
+                "event_id":"event_" + UUID().uuidString.replacingOccurrences(of:"-",with:"")]
+    }
+}
+
 enum AppOpening: String, CaseIterable, Sendable {
     case desktop, quick
     static let key = "skydive.appOpening.v1"
@@ -52,7 +71,7 @@ struct SessionPrompt: Equatable, Sendable {
     static let identity = "这是一部 iPhone。"
     static let actions = """
     受控设备是 iPhone。坐标原点在当前图像左上角，旋转后画面尺寸可能变化。
-    初始界面是 Skydive。computer.press 的 key 为 home 时返回 iPhone 主屏幕，主屏幕下滑可打开搜索。
+    起始画面可能是主屏幕或用户指定的应用，请先观察。computer.press 的 key 为 home 时返回 iPhone 主屏幕，主屏幕下滑可打开搜索。
     其他应用中的 computer.click 左键单击对应轻点，computer.drag 对应滑动，computer.hold、computer.move、computer.release 对应连续触摸。
     computer.scroll 的 dy 为负时滚向后面的内容，为正时滚向前面的内容，dx 对应横向滚动。
     computer.text 可向已聚焦的输入框输入单行 Unicode 文字，容量为 4096 个 UTF-8 字节，长文本和非 ASCII 文本通过剪贴板粘贴。

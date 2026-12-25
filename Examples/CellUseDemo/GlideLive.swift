@@ -333,6 +333,75 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var inputSince = 0.0
     private var inputRevision: UInt64 = 0
     @ObservationIgnored private let launcher = PairedLauncher()
+    var startApp: String?
+    private var instruction = TypedInstruction()
+    private var initialNavigation = false
+    private var requestedApp: String?
+    private var waitingSince: Date?
+    private(set) var sentFrames = 0
+    private(set) var startedAt = Date()
+    var waitingForText: Bool { instruction.prepared }
+    var channelReady: Bool { connected && channel?.readyState == .open }
+    var hasNewFrame: Bool { streaming && Date().timeIntervalSince(frameTime) < 1.5 }
+
+    func queueText(_ text: String) {
+        guard streaming, !checking, !leftApp else { return }
+        instruction.set(text)
+        waitingSince = nil
+        if instruction.prepared { message = "请切回目标应用，看到新画面后将发送一次。" }
+    }
+
+    func cancelText() {
+        instruction.discard()
+        waitingSince = nil
+    }
+
+    /// The initial handoff is a local choice made by the owner before screen consent.
+    /// Never repeat it on recovery, pause or a later foreground transition.
+    private func afterPublishedFrame(_ model: ProbeModel) async {
+        guard streaming, !checking, !actionInFlight, let device, model.session?.id == device.id,
+              model.inputReady, displayCapture?.usable == true else { return }
+        if initialNavigation {
+            initialNavigation = false
+            let target = requestedApp
+            requestedApp = nil
+            let sessionID = generation
+            guard !leftApp, !model.backgrounded, UIApplication.shared.applicationState == .active else {
+                cancelText()
+                return
+            }
+            actionInFlight = true
+            defer { if generation == sessionID { actionInFlight = false } }
+            do {
+                if let target {
+                    let (ok, _) = try await launcher.openApp(.installedApp(target)) {
+                        self.streaming && self.generation == sessionID && !self.checking && model.session?.id == device.id
+                    }
+                    guard ok else { throw GlideError("无法确认起始应用。") }
+                } else {
+                    try await device.command(.buttonTap(.home))
+                }
+                guard generation == sessionID, streaming else { return }
+                requireNewFrame()
+                SupportTrace.log(.command,"已请求切换起始画面",.info,[.manual:target == nil ? 0 : 1])
+            } catch {
+                guard generation == sessionID else { return }
+                cancelText()
+                message = "未确认起始画面，请手动切换后再发指令。"
+                SupportTrace.log(.command,"未确认起始画面，取消待发文字",.warning)
+            }
+            return
+        }
+        guard instruction.prepared, leftApp, model.backgrounded, channelReady else { return }
+        if waitingSince == nil { waitingSince = Date(); return }
+        guard let waitingSince, Date().timeIntervalSince(waitingSince) >= 0.55,
+              let event = instruction.take() else { return }
+        let data = try? JSONSerialization.data(withJSONObject:event)
+        let accepted = data.map { channel?.sendData(RTCDataBuffer(data:$0,isBinary:false)) == true } ?? false
+        SupportTrace.log(.command,"单次文字指令提交",accepted ? .info : .warning,[.accepted:accepted ? 1 : 0])
+        if !accepted { message = "文字未送达，请重新输入。" }
+    }
+
     private var opening = AppOpening.desktop
     private var failedLaunches = Set<QuickLaunch>()
     @ObservationIgnored private var displayCapture: LiveDisplayCapture?
@@ -402,6 +471,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         guard connected, armed else { return }
         if began {
             guard !audioInterrupted else { return }
+            cancelText()
+            initialNavigation = false
             audioInterrupted = true
             diagnostics.interruption()
             requireNewFrame()
@@ -642,6 +713,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
     func pause() {
         guard connected, armed else { return }
+        cancelText()
+        initialNavigation = false
+        requestedApp = nil
         audioInterrupted = false
         armed = false
         speech.finish()
@@ -670,6 +744,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         if active { SupportTrace.log(.session,"会话切换前后台",.info,[.background:value ? 1 : 0,.streaming:streaming ? 1 : 0,.pending:feedback.pending != nil ? 1 : 0]) }
         guard active, leftApp != value else { return }
         cancelContact()
+        if !value { cancelText() }
+        waitingSince = nil
         leftApp = value
         activity.setBackgrounded(value)
         guard connected else {
@@ -689,6 +765,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
     func stop(_ reason: String = "会话已结束。", _ end: GlideReport.End = .stopped, allowCellularRestart: Bool = false) {
         guard active else { return }
+        cancelText()
+        initialNavigation = false
+        requestedApp = nil
         awaitingPicker = false
         displayCapture?.close()
         displayCapture = nil
@@ -755,7 +834,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         if !active { message = "" }
     }
 
-    func start(_ model: ProbeModel, _ account: GlideAccount, meter: Task<AccountUsage?,Never>, tappedAt: Double) {
+    func start(_ model: ProbeModel, _ account: GlideAccount, meter: Task<AccountUsage?,Never>, tappedAt: Double, firstText: String = "") {
         guard !active, model.readyToStream, let session = model.session,
               let geometry = model.latestFrame?.glideGeometry else {
             SupportTrace.log(.session,"开始会话时画面或输入未就绪",.warning,
@@ -769,6 +848,13 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         origin = ProcessInfo.processInfo.systemUptime
         recordedFirstPhoneAction = false
         failedInputs = 0; frameTime = .distantPast; lastAction = .distantPast
+        instruction.set(firstText)
+        initialNavigation = true
+        requestedApp = startApp
+        startApp = nil
+        startedAt = Date()
+        actionInFlight = false
+        sentFrames = 0
         opening = AppOpening.load()
         SupportTrace.log(.command,"本次会话快速启动",.info,[.enabled:opening == .quick ? 1 : 0])
         failedLaunches.removeAll()
@@ -836,6 +922,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                         self.cancelContact()
                         self.transition = UUID()
                         SupportTrace.log(.capture,"屏幕采集中断，正在等待新画面",.warning,[.command:self.traceOrdinal])
+                        self.cancelText()
+                        self.initialNavigation = false
                         self.displayCaptureFrame = nil
                         self.clearObservation()
                         self.shareAfter = max(self.shareAfter, Date())
@@ -1114,6 +1202,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     if inputSince == .infinity { inputSince = ProcessInfo.processInfo.systemUptime }
                     frameGate.signal()
                     diagnostics.frame(age:-frameTime.timeIntervalSinceNow)
+                    sentFrames += 1
+                    if initialNavigation || instruction.prepared { await afterPublishedFrame(model) }
                 }
             }
         }
@@ -1243,6 +1333,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         switch event["type"] as? String {
         case "computer.safety.started":
             SupportTrace.log(.command,"安全检查开始",.info,[.command:traceOrdinal])
+            cancelText()
+            initialNavigation = false
             checking = true
             requireNewFrame()
             return
@@ -1271,6 +1363,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             SupportTrace.log(.session,"服务端返回错误",.error,[.command:traceOrdinal],tags:[diagnostics.lastServiceCode])
             if callRecovery.recover(event, checkingSafety: checking) {
                 SupportTrace.log(.session,"尝试恢复会话，保留回执且不重放")
+                cancelText()
+                initialNavigation = false
                 // Keep receipts. An error is never permission to replay an action.
                 launcher.cancelLaunch()
                 cancelContact()
@@ -1392,7 +1486,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             var receipt: [String:Any] = ["command_id":id,"status":"succeeded"]
             do {
                 let current = transition
-                guard streaming, leftApp == model.backgrounded,
+                guard streaming, !actionInFlight, leftApp == model.backgrounded,
                       launch != nil || GlideCursor.permitsCommand(body, outsideApp:leftApp) else { throw GlideError("屏幕控制已暂停。") }
                 guard arrival >= inputSince, feedback.accepts(arrival:arrival,kind:kind) else {
                     issue = .oldView
