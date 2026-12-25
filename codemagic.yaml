@@ -1,7 +1,7 @@
 # Manual, unsigned alternate build. No Apple keys, publishing or automatic triggers.
 workflows:
-  skydive-125:
-    name: Skydive 125 Unsigned
+  skydive-unsigned:
+    name: Skydive Unsigned
     instance_type: mac_mini_m2
     max_build_duration: 35
     environment:
@@ -15,7 +15,11 @@ workflows:
           #!/usr/bin/env bash
           set -euo pipefail
           cd "$CM_BUILD_DIR"
-          [[ "$(plutil -extract CFBundleVersion raw Config/Info.plist)" == 125 ]]
+          build=$(plutil -extract CFBundleVersion raw Config/Info.plist)
+          [[ "$build" =~ ^[0-9]+$ ]]
+          for file in Config/Activity.plist Templates/EmbeddedTunnel/Info.plist; do
+            [[ "$(plutil -extract CFBundleVersion raw "$file")" == "$build" ]]
+          done
           xcodebuild -version
           command -v xcodegen >/dev/null || brew install xcodegen
           command -v rg >/dev/null || brew install ripgrep
@@ -40,14 +44,14 @@ workflows:
           xcrun --sdk iphoneos --show-sdk-version >> .build/BUILD-INFO.txt
           xcrun swiftc --version >> .build/BUILD-INFO.txt
           cd .build
-          personal=Skydive-zh-Hans-125-Personal-unsigned.ipa
-          embedded=Skydive-zh-Hans-125-EmbeddedVPN-unsigned.ipa
+          personal="Skydive-zh-Hans-${build}-Personal-unsigned.ipa"
+          embedded="Skydive-zh-Hans-${build}-EmbeddedVPN-unsigned.ipa"
           mv cell-use-demo-unsigned.ipa "$personal"
           mv embedded-unsigned.ipa "$embedded"
           unzip -tq "$personal"
           unzip -tq "$embedded"
           shasum -a 256 "$personal" "$embedded" > SHA256SUMS
           cat BUILD-INFO.txt SHA256SUMS
-          zip -0 ../Skydive-125-unsigned.zip BUILD-INFO.txt SHA256SUMS "$personal" "$embedded"
+          zip -0 "../Skydive-${build}-unsigned.zip" BUILD-INFO.txt SHA256SUMS "$personal" "$embedded"
     artifacts:
-      - Skydive-125-unsigned.zip
+      - Skydive-*-unsigned.zip
