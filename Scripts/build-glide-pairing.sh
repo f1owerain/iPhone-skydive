@@ -229,5 +229,6 @@ PYTHON
 patch --batch --forward -F 0 -p1 < "$project_root/Patches/context-lock.patch"
 cp "$project_root/Patches/pair-setup.rs" "$project_root/Patches/phone-ddi.rs" Rust/DeviceHubFFI/src/
 echo "void skyphone_pairing_validator(int (*check)(int));" >> Rust/DeviceHubFFI/include/device_hub_ffi.h
+python3 "$project_root/Scripts/enable-device-trust.py"
 bash Scripts/build-protocol-xcframework.sh
 rsync -a Rust/Artifacts/DeviceHubFFI.xcframework/ ../devicehub/Rust/Artifacts/DeviceHubFFI.xcframework/

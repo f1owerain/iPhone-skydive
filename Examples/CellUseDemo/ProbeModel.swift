@@ -489,6 +489,7 @@ final class ProbeModel {
     func phoneNetworkProbe() -> PhoneNetworkProbe { PhoneNetworkProbe() }
 
     private func configureClient() async {
+        DeviceTrust.install()
         do {
             let route = try ConnectionRoute(mode: routeMode, peer: vpnPeer)
             let directory = try FileManager.default.url(for: .applicationSupportDirectory,
@@ -513,6 +514,10 @@ final class ProbeModel {
                     check: { route in
                         if route.mode != .direct && !valid() { return .unavailable }
                         return VPNRouteCheck.status(for: route)
+                    }, local: { address, scope in
+                        guard VPNRouteCheck.isOnThisDevice(address, scope: scope) else { return false }
+                        // A dedicated approval is only valid for this phone's current Wi-Fi IPv4.
+                        return !DeviceTrust.enabled || DeviceTrust.isWiFi(address)
                     })
                 return DeviceHubClient.live(nativeSessions: native, configuration: configuration,
                     diagnostics: diagnostics.recorder, pairingPersistence: vault)

@@ -41,6 +41,8 @@ struct LocalVPNView: View {
     @State private var path = CellularStartup.Path.unknown
     @State private var message = ""
     @State private var setup = false
+    @State private var trustSetup = false
+    @AppStorage("skydive.deviceTrust.enrolled") private var dedicated = false
     @State private var filesReady: Bool?
     @State private var downloading = false
     #if SKYDIVE_EMBEDDED_VPN
@@ -97,7 +99,7 @@ struct LocalVPNView: View {
         let warning: String
     }
 
-    private var idle: Bool { operation == nil && !checking && phase == .active && !setup }
+    private var idle: Bool { operation == nil && !checking && phase == .active && !setup && !trustSetup }
     private var standardPeer: Bool { model.vpnPeer == TunnelConfiguration.standard.deviceAddress }
 
     private func request(_ action: Action) {
@@ -439,6 +441,8 @@ struct LocalVPNView: View {
                 Text("本机回环正常，ChatGPT 连接失败。保留配对，先处理外网。")
             } else if echo?.verified == true {
                 Text("回环通过后仍要验证配对。完成手机设置后，再用“测试手机控制”检查截图与轻点。")
+            } else if dedicated && !model.readyToStream {
+                Text("专用连接通过本机 Wi-Fi 服务验证手机，不要求小火箭提供回环。无需重置配对或更换节点。")
             } else if echo != nil && !model.readyToStream {
                 Text("当前 VPN 没有提供可用回环。可尝试连接手机。若仍报 LINK-01，保留配对。更换外网节点无法增加回环，小火箭 2.2.94 已有此反馈。")
             }
@@ -467,6 +471,10 @@ struct LocalVPNView: View {
                 Label(manualSwitch ? "允许本页手动切换" : "保留当前 VPN",
                       systemImage: manualSwitch ? "arrow.triangle.2.circlepath" : "lock.shield.fill")
                 Text("打开、共享、断线重试和停止都不会自动切换 VPN。使用小火箭时无需再次连接或填写订阅。")
+            }
+            if !manualSwitch {
+                DeviceTrustSection(model: model, available: idle && pending == nil && allowSetup,
+                                   permitted: allowSetup, preparing: $trustSetup)
             }
             checks
             #if SKYDIVE_EMBEDDED_VPN

@@ -17,7 +17,7 @@
     <key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER).reply</string>
     <key>CFBundleURLSchemes</key><array><string>skyphone-rocket-trial</string></array>
   </dict></array>
-  <key>CFBundleVersion</key><string>127</string>
+  <key>CFBundleVersion</key><string>128</string>
   <key>SkyPhoneReviewCode</key><string>$(SKYPHONE_REVIEW_CODE)</string>
   <key>UIBackgroundModes</key><array><string>audio</string><string>processing</string><string>screen-capture</string></array>
   <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$(PRODUCT_BUNDLE_IDENTIFIER).probe.*</string></array>
