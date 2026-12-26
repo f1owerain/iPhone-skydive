@@ -190,7 +190,14 @@ struct GlideHome: View {
     private var subtitle: String {
         if reconnect != nil { return "连接期间请让 iPhone 保持竖屏。" }
         if showVPNWarning { return model.vpnRecoveryHint }
-        if resumingSetup { return recovery.guidance }
+        if resumingSetup {
+            if recovery == .verification && DeviceTrust.enabled {
+                if let checkpoint = model.failedPhoneCheck?.route.checkpoint,
+                   checkpoint.deviceTrustCode != nil, let hint = checkpoint.guidance { return hint }
+                return "专用信任已保存。请在“设置 → 本机 VPN → 独立手机控制”查看上次检查结果。"
+            }
+            return recovery.guidance
+        }
         if let issue = live.issue { return issue.hint }
         if live.active { return live.quietInput || live.paused ? live.message : live.note?.text ?? live.message }
         if account.busy {
@@ -355,6 +362,10 @@ struct GlideHome: View {
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 defer { restoreFailed = !problem.isEmpty && !Task.isCancelled }
+                if DeviceTrust.enabled, model.failedPhoneCheck?.route.checkpoint.deviceTrustCode != nil {
+                    recovery = .verification
+                    return
+                }
                 if let issue = error as? DiscoveryIssue {
                     if let step = PhoneSetupRecovery(issue:issue) { recovery = step }
                     else { problem = issue.guidance }
@@ -1453,8 +1464,8 @@ struct PhoneTapCheck: View {
                 VStack(spacing: 12) {
                     Text("屏幕画面仅保留在这台 iPhone 上。测试使用当前本机通道，不会启动 ChatGPT。")
                         .foregroundStyle(.secondary).font(.footnote)
-                    if DeviceTrust.enabled && trustState >= 11 && !running && !passed {
-                        Text(DeviceTrust.summary(trustState)).font(.footnote)
+                    if DeviceTrust.enabled && trustState >= 11 && !running && !passed && status.isEmpty {
+                        Text("上次检查 · " + DeviceTrust.summary(trustState)).font(.footnote)
                     }
                     Button {
                         passed = false
@@ -1537,8 +1548,10 @@ struct PhoneTapCheck: View {
     private func check() async {
         enum TapCheckError: Error { case noFrame }
         defer { running = false }
+        SupportTrace.log(.touch,"进入本机三项练习")
         guard !model.testing, !model.pairing, !model.closing, model.agentRun?.active != true else {
             status = "请先结束当前会话再测试。"
+            SupportTrace.log(.touch,"本机练习等待会话结束",.warning)
             return
         }
         lastCheck = "本次未通过"
@@ -1611,7 +1624,14 @@ struct PhoneTapCheck: View {
         } catch TapCheckError.noFrame {
             status = "未收到新的屏幕画面。请保持 Skydive 打开并重试。"
         } catch {
-            status = "无法连接。请检查“手机控制”设置后重试。"
+            let checkpoint = model.failedPhoneCheck?.route.checkpoint
+            if let code = checkpoint?.deviceTrustCode, let message = checkpoint?.guidance {
+                status = message
+                SupportTrace.log(.touch,"本机练习连接未通过",.warning,[.state:code])
+            } else {
+                status = (error as? DiscoveryIssue)?.guidance ?? "无法连接。请检查“手机控制”设置。"
+                SupportTrace.log(.touch,"本机练习未接通",.warning)
+            }
         }
         model.cancelSelfTap()
         if !model.closing { await model.stop() }

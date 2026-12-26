@@ -16,6 +16,17 @@ public enum VPNRouteStatus: String, Codable, Sendable {
 public enum VPNRouteCheck {
     // Only examine assigned addresses. Never scan a subnet or guess a service port.
     public static func isOnThisDevice(_ address: Data, scope: UInt32) -> Bool {
+        matchesInterface(address, scope: scope, wifiOnly: false)
+    }
+
+    // Use identical address and scope validation for discovery and native open.
+    // A link-local address has to name this Wi-Fi interface explicitly.
+    static func isOnWiFi(_ address: Data, scope: UInt32) -> Bool {
+        matchesInterface(address, scope: scope, wifiOnly: true)
+    }
+
+    private static func matchesInterface(_ address: Data, scope: UInt32, wifiOnly: Bool) -> Bool {
+        guard address.count == 4 || address.count == 16 else { return false }
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let first = head else { return false }
         defer { freeifaddrs(first) }
@@ -24,6 +35,7 @@ public enum VPNRouteCheck {
             let item = entry.pointee
             guard item.ifa_flags & UInt32(IFF_UP) != 0, item.ifa_flags & UInt32(IFF_LOOPBACK) == 0,
                   let addr = item.ifa_addr else { continue }
+            if wifiOnly && String(cString: item.ifa_name) != "en0" { continue }
             let local: [UInt8]
             switch Int32(addr.pointee.sa_family) {
             case AF_INET:

@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 Scripts/check-shadowrocket.py
+python3 Scripts/test-device-trust.py
 if [[ $(uname -s) == Darwin ]]; then
     bash Scripts/test-connect-assistant.sh
     swift test --filter ExistingLocalRouteTests

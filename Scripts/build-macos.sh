@@ -29,6 +29,7 @@ done
 xcrun swiftc --version
 python3 Scripts/check-shadowrocket.py
 python3 Scripts/bootstrap.py
+python3 Scripts/test-device-trust.py Contracts.test_disposable_overlay
 # Validate the patched Bonjour conversion before building the iOS libraries.
 bash Scripts/test-direct-route.sh
 export RUSTUP_TOOLCHAIN=1.95.0

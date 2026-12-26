@@ -1024,7 +1024,18 @@ change(transport + 'NativeSessionBoundary.swift', [
         "pair_hello_closed",
         "pair_hello_reset",
         "pair_hello_timeout",
-        "pair_hello_transport",'''),
+        "pair_hello_transport",
+        "device_trust_store",
+        "device_trust_identity",
+        "device_sync_failed",
+        "device_trust_session",
+        "device_developer_service",
+        "device_developer_timeout",
+        "device_sync_denied",
+        "device_sync_refused",
+        "device_sync_unreachable",
+        "device_sync_timeout",
+        "device_sync_changed",'''),
 ])
 
 # In addition to ordinary Bonjour, request service names registered locally.

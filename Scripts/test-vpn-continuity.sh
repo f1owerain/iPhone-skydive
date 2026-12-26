@@ -10,6 +10,12 @@ sed -n '/^enum DiscoveryIssue:/,/^}/p' Examples/CellUseDemo/GlideReconnect.swift
 sed -n '/^enum PhoneSetupRecovery:/,/^}/p' Examples/CellUseDemo/PhoneSetup.swift >> "$tmp/check.swift"
 cat >> "$tmp/check.swift" <<'SWIFT'
 import Foundation
+enum SupportTrace {
+    enum Area { case touch }
+    enum Level { case warning }
+    enum Metric: Hashable { case state }
+    static func log(_ area: Area, _ text: String, _ level: Level? = nil, _ metrics: [Metric:Int] = [:]) {}
+}
 @MainActor final class Fixture {
     enum Phase { case active }
     var phase = Phase.active
@@ -44,9 +50,17 @@ import Foundation
     var selfTapPassed = false, startsProfile = false, cancelled = false
     var message = "", lastSelfTapBlocker: String?
     var disconnected = false, stopped = false
+    struct Checkpoint {
+        var deviceTrustCode: Int? = 17
+        var guidance: String? = "系统未允许本机连接"
+    }
+    struct Route { var checkpoint = Checkpoint() }
+    struct Failure { var route = Route() }
+    var failedPhoneCheck: Failure?
     func confirm() async -> Bool { !cancelled }
     func restorePhone() async throws {
         guard !cancelled else { throw CancellationError() }
+        if failedPhoneCheck != nil { throw DiscoveryIssue.verificationFailed }
         if startsProfile { manualStartGeneration += 1 }
     }
     var challenge = "01234567"
@@ -70,6 +84,11 @@ import Foundation
     func disconnect() { disconnected = true }
 
     static func run() async {
+        let denied = Fixture()
+        denied.failedPhoneCheck = Failure()
+        await denied.check()
+        precondition(denied.status == "系统未允许本机连接" && !denied.passed && denied.stopped)
+        precondition(!denied.disconnected && denied.checks == 0 && denied.submitted == 0 && denied.followUps == 0)
         for fresh in [true, false] {
             for success in [true, false] {
                 let f = Fixture()

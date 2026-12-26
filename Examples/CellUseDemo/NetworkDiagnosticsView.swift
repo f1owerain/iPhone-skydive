@@ -23,6 +23,17 @@ extension RouteDiagnostics.Checkpoint {
         case .timeout: "配对验证超时"
         case .rejected: "设备拒绝配对验证"
         case .verifyFailed: "原生验证未通过"
+        case .trustStore: "专用信任读取失败"
+        case .trustIdentity: "设备身份不符"
+        case .syncFailed: "未接通本机 Wi-Fi 同步服务"
+        case .trustSession: "安全会话未通过验证"
+        case .developerService: "开发服务未就绪"
+        case .developerTimeout: "开发连接超时"
+        case .syncDenied: "系统未允许本机连接"
+        case .syncRefused: "本机同步服务拒绝连接"
+        case .syncUnreachable: "本机同步地址不可达"
+        case .syncTimeout: "连接本机同步服务超时"
+        case .syncChanged: "本机 Wi-Fi 地址已变化"
         case .verified: "原生配对验证通过"
         case .creatingSession: "已请求创建会话"
         case .sessionCreated: "已创建会话对象，仍需检查画面与触控"
@@ -46,6 +57,28 @@ extension RouteDiagnostics.Checkpoint {
             "设备拒绝了配对验证。请先核对配对项，确认后再重新配对。"
         case .verifyFailed:
             "原生配对验证失败，已停止本次连接。请核对开发者模式和已保存的配对。"
+        case .trustStore:
+            "未能读取专用信任。请确认手机已解锁，保留原配对。"
+        case .trustIdentity:
+            "设备身份与授权对象不符，已停止。"
+        case .syncFailed:
+            "手机没能接通自身的 Wi-Fi 同步服务，尚未验证配对。请保留小火箭和原配对。"
+        case .trustSession:
+            "本机安全会话未通过验证。已停止本次连接，未发送控制指令。"
+        case .developerService:
+            "已接通本机同步服务，开发服务尚未就绪。请保留配对。"
+        case .developerTimeout:
+            "建立安全会话或开发连接时超时。本次连接已停止。"
+        case .syncDenied:
+            "系统未允许这次连接，已停止。可检查 Skydive 的本地网络权限。无需重新配对或切换 VPN。"
+        case .syncRefused:
+            "本机 Wi-Fi 同步服务拒绝了连接，尚未验证配对。已停止，请保留原配对。"
+        case .syncUnreachable:
+            "未找到可达的本机 Wi-Fi 同步地址。请保持 Wi-Fi 连接，无需更换节点或重新配对。"
+        case .syncTimeout:
+            "本机 Wi-Fi 同步服务未及时响应，尚未验证配对。小火箭和配对已保留。"
+        case .syncChanged:
+            "当前 Wi-Fi 地址与发现时不一致，已停止。请等待网络稳定，保留原有配对。"
         case .sessionFailed:
             "创建控制会话失败。请检查设备是否已解锁，以及是否需要准备开发者镜像。"
         default: nil

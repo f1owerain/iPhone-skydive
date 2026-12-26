@@ -515,9 +515,8 @@ final class ProbeModel {
                         if route.mode != .direct && !valid() { return .unavailable }
                         return VPNRouteCheck.status(for: route)
                     }, local: { address, scope in
-                        guard VPNRouteCheck.isOnThisDevice(address, scope: scope) else { return false }
-                        // A dedicated approval is only valid for this phone's current Wi-Fi IPv4.
-                        return !DeviceTrust.enabled || DeviceTrust.isWiFi(address)
+                        if DeviceTrust.enabled { return VPNRouteCheck.isOnWiFi(address, scope: scope) }
+                        return VPNRouteCheck.isOnThisDevice(address, scope: scope)
                     })
                 return DeviceHubClient.live(nativeSessions: native, configuration: configuration,
                     diagnostics: diagnostics.recorder, pairingPersistence: vault)

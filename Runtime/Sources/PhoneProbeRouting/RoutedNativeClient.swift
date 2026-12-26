@@ -15,11 +15,45 @@ public actor RouteDiagnostics {
     }
     // The only new data exposed to the UI and support log is a finite
     // checkpoint and counts. Never export an IP, port, service or device ID.
-    enum Checkpoint: String, Codable, Sendable {
+    enum Checkpoint: String, Codable, Sendable, CaseIterable {
         case awaitingMatch, noLocalEndpoint, endpointChanged, noTunnel
         case verifying, connectFailed, transport, timeout, rejected, verifyFailed, verified
         case helloReset, helloClosed, helloTimeout, helloInterrupted
         case creatingSession, sessionCreated, sessionFailed
+        case trustStore = "device_trust_store"
+        case trustIdentity = "device_trust_identity"
+        case syncFailed = "device_sync_failed"
+        case trustSession = "device_trust_session"
+        case developerService = "device_developer_service"
+        case developerTimeout = "device_developer_timeout"
+        case syncDenied = "device_sync_denied"
+        case syncRefused = "device_sync_refused"
+        case syncUnreachable = "device_sync_unreachable"
+        case syncTimeout = "device_sync_timeout"
+        case syncChanged = "device_sync_changed"
+
+        var deviceTrustCode: Int? {
+            switch self {
+            case .trustStore: 11
+            case .trustIdentity: 12
+            case .syncFailed: 13
+            case .trustSession: 14
+            case .developerService: 15
+            case .developerTimeout: 16
+            case .syncDenied: 17
+            case .syncRefused: 18
+            case .syncUnreachable: 19
+            case .syncTimeout: 20
+            case .syncChanged: 21
+            default: nil
+            }
+        }
+
+        static func dedicated(_ failure: NativeSessionFailure?) -> Self? {
+            guard let failure, let value = Self(rawValue: failure.stage),
+                  value.deviceTrustCode != nil else { return nil }
+            return value
+        }
     }
     struct Snapshot: Encodable, Sendable {
         var checkpoint: Checkpoint = .awaitingMatch
@@ -47,6 +81,8 @@ public actor RouteDiagnostics {
         let endpoint: NativeResolvedEndpoint
     }
     private var verified: [String: Selection] = [:]
+    // Repeated announcements must not restart a denied check in this discovery.
+    private var stoppedTrust = Set<String>()
     // The per-device counters may outlive one browser within a reconnect.
     // Neither the device key nor the raw addresses are part of the snapshot.
     private struct Attempts {
@@ -63,6 +99,7 @@ public actor RouteDiagnostics {
                             opening: Bool, discoveryID: UUID?) -> NativeResolvedEndpoint? {
         guard discoveryID == self.discoveryID, !Task.isCancelled else { return nil }
         let key = request.target.deviceID.rawValue
+        guard !stoppedTrust.contains(key) else { return nil }
         let service = request.service
         value.advertisedCount = service.resolvedEndpoints.count
         value.localCount = local.count
@@ -86,6 +123,7 @@ public actor RouteDiagnostics {
                                        discoveryID: UUID?, nonstandard: Bool) -> Bool {
         guard discoveryID == self.discoveryID, !Task.isCancelled else { return false }
         let key = request.target.deviceID.rawValue
+        guard !stoppedTrust.contains(key) else { return false }
         let endpoint = request.service.endpoint
         verified[key] = nil
         var count = attempts[key] ?? Attempts()
@@ -116,6 +154,7 @@ public actor RouteDiagnostics {
                                     discoveryID: UUID?, nonstandard: Bool) -> Bool {
         guard discoveryID == self.discoveryID, !Task.isCancelled else { return false }
         let key = request.target.deviceID.rawValue
+        guard !stoppedTrust.contains(key) else { return false }
         let service = request.service
         verified[key] = Selection(service: service.identifier, tags: service.authTags, endpoint: service.endpoint)
         attempts[key]?.successes += 1
@@ -127,6 +166,8 @@ public actor RouteDiagnostics {
     fileprivate static func transportStatus(_ error: NativeSessionFailure) -> String? {
         guard error.retryable else { return nil }
         switch (error.stage,error.code) {
+        case ("device_sync_unreachable","remote_pairing_connect_failed"): return "unreachable"
+        case ("device_sync_timeout","remote_pairing_connect_failed"): return "timeout"
         case ("pair_verify","remote_pairing_connect_failed"): return "unreachable"
         case ("pair_hello_timeout","pair_verify_failed"), ("pair_verify_timeout","pair_verify_failed"):
             return "timeout"
@@ -141,12 +182,21 @@ public actor RouteDiagnostics {
     // Keep the sequence monotonic, but isolate results used for connection decisions.
     public func replaceDiscovery(mode: ConnectionRoute.Mode? = nil, continuing: Bool = false) -> UUID {
         value = Snapshot(mode: mode ?? value.mode)
-        if !continuing { attempts.removeAll() }
+        if !continuing {
+            attempts.removeAll()
+            stoppedTrust.removeAll()
+        }
         verified.removeAll()
         let id = UUID()
         discoveryID = id
-        checks.removeAll()
-        snapshots.removeAll()
+        // A refresh within the same attempt must neither hide the reason nor
+        // allow another connection after the device declined it.
+        checks = checks.filter { stoppedTrust.contains($0.key) }
+        snapshots = snapshots.filter { stoppedTrust.contains($0.key) }
+        if let last = snapshots.values.max(by: { ($0.events.last?.sequence ?? 0) < ($1.events.last?.sequence ?? 0) }),
+           last.mode == value.mode {
+            value = last
+        }
         return id
     }
     func verification(for id: String) -> (Int, String)? { checks[id] }
@@ -155,7 +205,7 @@ public actor RouteDiagnostics {
         return { VPNRouteCheck.isOnThisDevice(endpoint.address, scope: endpoint.scopeID) }
     }
     func hasTerminalFailure() -> Bool {
-        checks.values.contains { $0.1 == "rejected" || $0.1 == "failed" }
+        !stoppedTrust.isEmpty || checks.values.contains { $0.1 == "rejected" || $0.1 == "failed" }
     }
     private var value: Snapshot
     private var sequence = 0
@@ -182,7 +232,17 @@ public actor RouteDiagnostics {
                 target: String? = nil, discoveryID: UUID? = nil, nonstandardAdvertisedPort: Bool? = nil,
                 exhausted: Bool = false) {
         guard discoveryID == self.discoveryID else { return }
+        if let target, stoppedTrust.contains(target) { return }
         sequence += 1
+        let dedicated = Checkpoint.dedicated(failure)
+        let pending = operation == "verify" && outcome == "nextAddress"
+        if let target, dedicated != nil, !pending {
+            // Opening the real session repeats the identity check. A failure
+            // there must also invalidate the previously verified selection.
+            stoppedTrust.insert(target)
+            verified[target] = nil
+            if operation == "session" { checks[target] = (sequence, "failed") }
+        }
         if let target, operation != "session" {
             // Only transport failures are safe to replay. Keep the app-facing
             // vocabulary finite and never forward an endpoint or device ID.
@@ -193,8 +253,8 @@ public actor RouteDiagnostics {
             }
             // An intermediate I/O failure must not make the coordinator tear
             // down this browser between two addresses of the same service.
-            let pending = outcome == "nextAddress"
-            checks[target] = (sequence, pending ? "started" : (exhausted ? "exhausted" : result))
+            let spent = exhausted || (dedicated != nil && !pending && failure.flatMap(Self.transportStatus) != nil)
+            checks[target] = (sequence, pending ? "started" : (spent ? "exhausted" : result))
             if operation == "verify" {
                 switch result {
                 case "started": value.checkpoint = .verifying
@@ -212,6 +272,7 @@ public actor RouteDiagnostics {
                 case "pair_hello_transport": value.checkpoint = .helloInterrupted
                 default: break
                 }
+                if let dedicated { value.checkpoint = dedicated }
                 if pending { value.checkpoint = .verifying }
             } else if operation == "route", value.mode != .direct {
                 value.checkpoint = .noTunnel
@@ -221,7 +282,7 @@ public actor RouteDiagnostics {
             switch outcome {
             case "creating": value.checkpoint = .creatingSession
             case "created": value.checkpoint = .sessionCreated
-            default: value.checkpoint = .sessionFailed
+            default: value.checkpoint = dedicated ?? .sessionFailed
             }
         }
         value.events.append(Event(sequence: sequence, operation: operation, outcome: outcome,

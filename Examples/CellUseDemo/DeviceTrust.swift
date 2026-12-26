@@ -1,8 +1,9 @@
 // Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
+import CellUseTunnel
 import CryptoKit
-import Darwin
 import DeviceHubFFI
 import Foundation
+import PhoneProbeCore
 import Security
 
 // A dedicated identity made on this phone. The USB helper only sees a public
@@ -129,26 +130,18 @@ enum DeviceTrust {
         return true
     }
 
-    // Scoped to the current non-loopback Wi-Fi interface. No interface is forced,
-    // no external address is accepted, and the callback cannot open a socket.
-    static func isWiFi(_ bytes: Data) -> Bool {
-        guard bytes.count == 4 else { return false }
-        var first: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&first) == 0, let first else { return false }
-        defer { freeifaddrs(first) }
-        for current in sequence(first:first,next:{ $0.pointee.ifa_next }) {
-            let link = current.pointee
-            guard let ptr = link.ifa_addr, ptr.pointee.sa_family == sa_family_t(AF_INET),
-                  link.ifa_flags & UInt32(IFF_UP) != 0,
-                  String(cString:link.ifa_name) == "en0" else { continue }
-            var ip = ptr.withMemoryRebound(to:sockaddr_in.self,capacity:1) { $0.pointee.sin_addr }
-            if Data(bytes:&ip,count:4) == bytes { return true }
+    static func provide(ip: Data, scope: UInt32, id: Data, buffer: UnsafeMutablePointer<UInt8>, size: Int) -> Int32 {
+        guard enabled else { return 0 }
+        guard VPNRouteCheck.isOnWiFi(ip, scope: scope) else {
+            // Only the separately checked VPN route may use the original transport.
+            // If Wi-Fi changed since discovery do not send any credentials.
+            let configured = TunnelConfiguration.validatedPeer(
+                UserDefaults.standard.string(forKey: "probe.vpnPeer") ?? "") ?? TunnelConfiguration.standard.deviceAddress
+            if ip.count == 4, scope == 0, let peer = try? ConnectionRoute(mode: .skyPhone, peer: configured),
+               Data(peer.peerBytes) == ip,
+               VPNRouteCheck.status(for: peer) == .tunnel { return 0 }
+            return -3
         }
-        return false
-    }
-
-    static func provide(ip: Data, id: Data, buffer: UnsafeMutablePointer<UInt8>, size: Int) -> Int32 {
-        guard enabled, isWiFi(ip) else { return 0 }
         var query = item()
         query[kSecReturnData as String] = true
         var value: CFTypeRef?
@@ -170,30 +163,23 @@ enum DeviceTrust {
     }
 
     static func summary(_ code: Int) -> String {
-        switch code {
-        case 1: "上次已验证本机身份。画面和触控以本次自检为准。"
-        case 11: "未能读取专用信任。请确认手机已解锁，保留原配对。"
-        case 12: "设备身份与授权对象不符，已停止。"
-        case 13: "本机 Wi-Fi 同步服务未接通。小火箭和配对已保留。"
-        case 14: "本机安全会话未通过验证。未发送控制指令。"
-        case 15: "已连接系统同步服务，开发服务未就绪。"
-        case 16: "本机开发服务超时。已停止本次连接。"
-        default: "请保持 Wi-Fi 连接。自检通过后才可确认这台手机支持独立控制。"
-        }
+        if code == 1 { return "上次已验证本机身份。画面和触控以本次自检为准。" }
+        let issue = RouteDiagnostics.Checkpoint.allCases.first { $0.deviceTrustCode == code }
+        return issue?.guidance ?? "请保持 Wi-Fi 连接。自检通过后才可确认这台手机支持独立控制。"
     }
 }
 
-private func readDeviceTrust(_ address: UnsafePointer<UInt8>?, _ count: Int,
+private func readDeviceTrust(_ address: UnsafePointer<UInt8>?, _ count: Int, _ scope: UInt32,
                              _ target: UnsafePointer<UInt8>?, _ length: Int,
                              _ buffer: UnsafeMutablePointer<UInt8>?, _ size: Int) -> Int32 {
-    guard let address, count == 4, let target, (1...256).contains(length),
+    guard let address, count == 4 || count == 16, let target, (1...256).contains(length),
           let buffer, size == 16384 else { return -1 }
-    return DeviceTrust.provide(ip:Data(bytes:address,count:count),id:Data(bytes:target,count:length),
+    return DeviceTrust.provide(ip:Data(bytes:address,count:count),scope:scope,id:Data(bytes:target,count:length),
                                buffer:buffer,size:size)
 }
 
 private func reportDeviceTrust(_ code: Int32) {
-    guard code == 1 || (11...16).contains(code) else { return }
+    guard code == 1 || (11...21).contains(code) else { return }
     UserDefaults.standard.set(Int(code),forKey:DeviceTrust.statusKey)
     SupportTrace.log(.network,"独立连接检查",code == 1 ? .info : .warning,[.state:Int(code)])
 }

@@ -180,7 +180,7 @@ actor Recorder {
         let safeCalls = await recorder.calls
         precondition(safeCalls == checked)
         // Only retryable I/O may advance to the next local address.
-        for (failure, reason, rotate) in [
+        let failures: [(NativeSessionFailure, RouteDiagnostics.Checkpoint, Bool)] = [
             (NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"pair_verify",retryable:true),
                 RouteDiagnostics.Checkpoint.connectFailed, true),
             (NativeSessionFailure(code:"pair_verify_failed",stage:"pair_verify_timeout",retryable:true),
@@ -193,8 +193,21 @@ actor Recorder {
             (NativeSessionFailure(code:"pair_verify_failed",stage:"pair_hello_reset",retryable:true), .helloReset, true),
             (NativeSessionFailure(code:"pair_verify_failed",stage:"pair_hello_timeout",retryable:true), .helloTimeout, true),
             (NativeSessionFailure(code:"pair_verify_failed",stage:"pair_hello_transport",retryable:true), .helloInterrupted, true),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"device_trust_store",retryable:false), .trustStore, false),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"device_trust_identity",retryable:false), .trustIdentity, false),
+            (NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"device_sync_failed",retryable:false), .syncFailed, false),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"device_trust_session",retryable:false), .trustSession, false),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"device_developer_service",retryable:false), .developerService, false),
+            (NativeSessionFailure(code:"pair_verify_failed",stage:"device_developer_timeout",retryable:false), .developerTimeout, false),
+            (NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"device_sync_denied",retryable:false), .syncDenied, false),
+            (NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"device_sync_denied",retryable:true), .syncDenied, false),
+            (NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"device_sync_refused",retryable:false), .syncRefused, false),
+            (NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"device_sync_unreachable",retryable:true), .syncUnreachable, true),
+            (NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"device_sync_timeout",retryable:true), .syncTimeout, true),
+            (NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"device_sync_changed",retryable:false), .syncChanged, false),
             (rejection, .rejected, false)
-        ] {
+        ]
+        for (failure, reason, rotate) in failures {
             let calls = Recorder()
             let mock = NativeSessionClient(capabilities:1, makePairingSession:base.makePairingSession,
                 makeRemoteSession:{ r in await calls.add(r); return 1 },
@@ -204,7 +217,7 @@ actor Recorder {
                 })
             // One matching address that fails on the first exchange must
             // preserve the precise failure and never create a session.
-            if failure.stage.hasPrefix("pair_hello_") {
+            if failure.stage.hasPrefix("pair_hello_") || reason.deviceTrustCode != nil {
                 let helloCalls = Recorder()
                 let helloLog = RouteDiagnostics(mode:.direct)
                 let interrupted = NativeSessionClient(capabilities:1,makePairingSession:base.makePairingSession,
@@ -252,9 +265,70 @@ actor Recorder {
                 let initial = await log.snapshot()
                 precondition(initial.verificationAttempts == 1 && initial.checkpoint == reason)
                 do { _ = try await first.makeRemoteSession(many); fatalError("unverified session") } catch {}
+                if reason.deviceTrustCode != nil {
+                    // A reannouncement or a browser renewal must not keep retrying a denial.
+                    do { try await first.verifyRemotePairing(many); fatalError("retried denied check") } catch {}
+                    let next = await log.replaceDiscovery(mode:.direct,continuing:true)
+                    let renewed = RoutedNativeClient.wrap(mock,route:direct,diagnostics:log,discoveryID:next,
+                        local:{ _,_ in true })
+                    do { try await renewed.verifyRemotePairing(many); fatalError("renewed denied check") } catch {}
+                    let terminal = await log.snapshot(for:"local-test")
+                    precondition(terminal.checkpoint == reason && terminal.verificationAttempts == 1)
+                    let current = await log.snapshot()
+                    precondition(current.checkpoint == reason)
+                    let freshID = await log.replaceDiscovery(mode:.direct)
+                    let fresh = RoutedNativeClient.wrap(mock,route:direct,diagnostics:log,discoveryID:freshID,
+                        local:{ _,_ in true })
+                    try await fresh.verifyRemotePairing(request)
+                    let again = await calls.calls
+                    precondition(again.map(\.service.endpoint) == [ipv4,endpoint])
+                    continue
+                }
                 let history = await calls.calls
                 precondition(history.map(\.service.endpoint) == [ipv4])
             }
+        }
+        // A refusal while opening the real session retires the previously
+        // authenticated endpoint and must not trigger another verify/open.
+        do {
+            let calls = Recorder()
+            let log = RouteDiagnostics(mode:.direct)
+            let refusal = NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"device_sync_refused",retryable:false)
+            let native = NativeSessionClient(capabilities:1,makePairingSession:base.makePairingSession,
+                makeRemoteSession:{ (r) async throws(NativeSessionFailure) -> Int in
+                    await calls.add(r)
+                    throw refusal
+                },verifyRemotePairing:{ r in await calls.add(r) })
+            let client = RoutedNativeClient.wrap(native,route:direct,diagnostics:log,local:{ _,_ in true })
+            try await client.verifyRemotePairing(many)
+            do { _ = try await client.makeRemoteSession(many); fatalError("refusal ignored") }
+            catch { precondition(error == refusal) }
+            do { _ = try await client.makeRemoteSession(many); fatalError("reopened refused session") } catch {}
+            do { try await client.verifyRemotePairing(many); fatalError("reverified refused session") } catch {}
+            let final = await log.snapshot(for:"local-test")
+            let status = await log.verification(for:"local-test")
+            let attempts = await calls.calls
+            let stopped = await log.hasTerminalFailure()
+            precondition(stopped && status?.1 == "failed" && final.checkpoint == .syncRefused)
+            precondition(attempts.map(\.service.endpoint) == [ipv4,ipv4])
+        }
+        // A spent address list cannot trigger another discovery retry.
+        do {
+            let calls = Recorder()
+            let log = RouteDiagnostics(mode:.direct)
+            let timeout = NativeSessionFailure(code:"remote_pairing_connect_failed",stage:"device_sync_timeout",retryable:true)
+            let offline = NativeSessionClient(capabilities:1,makePairingSession:base.makePairingSession,
+                makeRemoteSession:base.makeRemoteSession,verifyRemotePairing:{ (r) async throws(NativeSessionFailure) in
+                    await calls.add(r); throw timeout
+                })
+            let test = RoutedNativeClient.wrap(offline,route:direct,diagnostics:log,local:{ _,_ in true })
+            do { try await test.verifyRemotePairing(many); fatalError("timeout accepted") } catch {}
+            do { try await test.verifyRemotePairing(many); fatalError("exhausted retry accepted") } catch {}
+            let state = await log.verification(for:"local-test")
+            let attempts = await calls.calls
+            precondition(state?.1 == "exhausted" && attempts.map(\.service.endpoint) == [ipv4,endpoint])
+            let final = await log.snapshot(for:"local-test")
+            precondition(final.checkpoint == .syncTimeout)
         }
         let extra = try (4...6).map { try NativeResolvedEndpoint(family:.ipv4,
             address:Data([10,1,2,UInt8($0)]),scopeID:0,port:endpoint.port) }
@@ -320,6 +394,22 @@ actor Recorder {
         print("Multiple Bonjour addresses, local filtering, same-port and identity pinning, bounded retry and privacy passed")
         precondition(!VPNRouteCheck.isOnThisDevice(Data([127,0,0,1]), scope:0))
         precondition(!VPNRouteCheck.isOnThisDevice(Data([0,0,0,0]), scope:0))
+        let link = Array(endpoint.address)
+        var zoned = link
+        zoned[3] = 8
+        precondition(LocalServiceAddress.matches(link, scope:8, local:zoned, interface:8))
+        precondition(!LocalServiceAddress.matches(link, scope:0, local:link, interface:8))
+        precondition(!LocalServiceAddress.matches(link, scope:9, local:link, interface:8))
+        zoned[3] = 7
+        precondition(!LocalServiceAddress.matches(link, scope:8, local:zoned, interface:8))
+        var global = link
+        global[0] = 0x20
+        global[1] = 0x01
+        precondition(LocalServiceAddress.matches(global, scope:0, local:global, interface:8))
+        precondition(!LocalServiceAddress.matches(global, scope:8, local:global, interface:8))
+        precondition(!VPNRouteCheck.isOnWiFi(Data([127,0,0,1]), scope:0))
+        precondition(!VPNRouteCheck.isOnWiFi(Data(repeating:0, count:16), scope:0))
+        print("Dedicated Wi-Fi address scopes, drop-on-denial and terminal failure checks passed")
         print("Direct endpoint, scope, Bonjour port, authentication failure, stale browser and VPN destination passed")
     }
 }

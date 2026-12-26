@@ -1,4 +1,4 @@
-"""Apply the dedicated Wi-Fi development transport to the disposable 128 build."""
+"""Apply the dedicated Wi-Fi development transport to the disposable build."""
 from pathlib import Path
 import shutil
 
@@ -79,7 +79,7 @@ def enable(root):
     with h.open('a') as f:
         f.write("""
 void skydive_install_device_trust(
-  int32_t (*read_trust)(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t),
+  int32_t (*read_trust)(const uint8_t *, size_t, uint32_t, const uint8_t *, size_t, uint8_t *, size_t),
   void (*report_trust)(int32_t));
 """)
     shutil.copyfile(Path(__file__).resolve().parents[1] / 'Patches/device-trust.rs', src / 'device_trust.rs')

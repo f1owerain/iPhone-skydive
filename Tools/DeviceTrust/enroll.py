@@ -20,6 +20,7 @@ from pymobiledevice3.usbmux import list_devices
 
 DIRECTORY = "/Library/Application Support/SkydiveSetup-v1/"
 REQUEST = DIRECTORY + "request.json"
+BUILD = "129"
 
 class Halt(Exception):
     pass
@@ -61,7 +62,7 @@ def create_request(raw, device_public, identifier, now):
     certs = {"RootCertificate":root, "DeviceCertificate":device, "HostCertificate":client}
     record = {key:cert.public_bytes(serialization.Encoding.PEM) for key,cert in certs.items()}
     record.update(HostID=host, SystemBUID=system)
-    options = {"HostName":"Skydive 128", "ProtocolVersion":"2", "PairRecord":record,
+    options = {"HostName":"Skydive " + BUILD, "ProtocolVersion":"2", "PairRecord":record,
                "PairingOptions":{"ExtendedPairingErrors":True}}
     response = {"version":1, "nonce":token, "host":host, "system":system,
                 "identity":b64(hashlib.sha256((host+identifier).encode("utf8")).digest()),
@@ -140,6 +141,6 @@ async def enroll(app_id, allowed, ui=print):
         require(await phone.get_enable_wifi_connections(), "手机未启用 Wi-Fi 同步，本工具不会更改手机设置")
         async with InstallationProxyService(phone) as apps:
             match = (await apps.lookup({"BundleIDs":[app_id],"ReturnAttributes":["CFBundleVersion"]}) or {}).get(app_id)
-            require(match and match.get("CFBundleVersion")=="128", "未找到已覆盖安装的 Skydive 128")
+            require(match and match.get("CFBundleVersion")==BUILD, "未找到对应版本的 Skydive " + BUILD)
         async with await HouseArrestService.create(phone,app_id) as files:
             await asyncio.wait_for(exchange(files,phone,ui), timeout=760)

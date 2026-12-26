@@ -432,7 +432,7 @@ struct LocalVPNView: View {
                 LabeledContent("手机控制", value: model.readyToStream ? "画面和触控已就绪" : "尚未就绪")
             }
             Button("重新检测") { refresh += 1 }.disabled(!idle)
-            Button("连接手机，暂不共享") { setup = true }
+            Button(dedicated ? "仅连接手机，不执行自检" : "连接手机，暂不共享") { setup = true }
                 .disabled(!idle || !allowSetup || !model.canEditPeer)
             if model.readyToStream && model.chatGPTReachability == .reachable && !model.checkingVPN {
                 Label("画面、触控和网站检查通过。回首页即可尝试共享。", systemImage: "checkmark.circle.fill")
@@ -442,7 +442,7 @@ struct LocalVPNView: View {
             } else if echo?.verified == true {
                 Text("回环通过后仍要验证配对。完成手机设置后，再用“测试手机控制”检查截图与轻点。")
             } else if dedicated && !model.readyToStream {
-                Text("专用连接通过本机 Wi-Fi 服务验证手机，不要求小火箭提供回环。无需重置配对或更换节点。")
+                Text("专用信任已保存。Skydive 只尝试这台手机在当前 Wi-Fi 上公布的地址。能否控制手机以自检结果为准，无需重置配对或更换节点。")
             } else if echo != nil && !model.readyToStream {
                 Text("当前 VPN 没有提供可用回环。可尝试连接手机。若仍报 LINK-01，保留配对。更换外网节点无法增加回环，小火箭 2.2.94 已有此反馈。")
             }

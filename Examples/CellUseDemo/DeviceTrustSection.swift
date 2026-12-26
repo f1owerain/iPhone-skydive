@@ -20,9 +20,11 @@ struct DeviceTrustSection: View {
         Section("独立手机控制 · Wi-Fi") {
             if enabled {
                 Label("已保存专用信任",systemImage:"iphone.gen3")
-                Text(DeviceTrust.summary(status))
-                Button("在本页自检轻点、滑动和输入") { showingTest = true }
+                Text(status > 1 ? "上次检查 · " + DeviceTrust.summary(status) : DeviceTrust.summary(status))
+                Button("进入自检，测试轻点、滑动和输入") { showingTest = true }
                     .disabled(!allowed)
+                Text("在自检页点一次「开始测试」即可。程序会先检查连接，全程不共享屏幕。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Button("移除专用信任",role:.destructive) { removing = true }
                     .disabled(!available || !model.canEditPeer)
             } else if preparing {

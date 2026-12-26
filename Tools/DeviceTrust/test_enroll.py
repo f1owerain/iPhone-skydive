@@ -1,12 +1,14 @@
 """Run on a local Windows Python with the USB dependencies. All data is synthetic."""
 import base64
 import json
+import plistlib
 from pathlib import Path
 import sys
 import time
 import unittest
 import uuid
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization as ser
@@ -50,10 +52,44 @@ class Files:
         self.docs[target] = self.docs.pop(src)
 
 class Check(unittest.IsolatedAsyncioTestCase):
+    async def test_target_guards_without_a_device(self):
+        build=plistlib.loads((Path(__file__).resolve().parents[2]/"Config/Info.plist").read_bytes())["CFBundleVersion"]
+        self.assertEqual(e.BUILD,build)
+        app="org.example.local"
+        dev=SimpleNamespace(is_usb=True, serial=identity)
+        fake=SimpleNamespace(paired=True, udid=identity, get_developer_mode_status=AsyncMock(return_value=True),
+                             get_enable_wifi_connections=AsyncMock(return_value=True))
+        for devices,allowed,installed,accepted in [
+            ([],True,build,False), ([dev,dev],True,build,False), ([dev],False,build,False),
+            ([dev],True,"0",False), ([dev],True,build,True)
+        ]:
+            held=AsyncMock()
+            held.__aenter__.return_value=fake
+            apps=AsyncMock()
+            apps.__aenter__.return_value.lookup.return_value={app:{"CFBundleVersion":installed}}
+            with patch.object(e,"list_devices",AsyncMock(return_value=devices)), \
+                 patch.object(e,"create_using_usbmux",AsyncMock(return_value=held)) as opened, \
+                 patch.object(e,"InstallationProxyService",return_value=apps), \
+                 patch.object(e.HouseArrestService,"create",AsyncMock(return_value=AsyncMock())) as storage, \
+                 patch.object(e,"exchange",AsyncMock()) as exchange:
+                if accepted:
+                    await e.enroll(app,{identity.lower()})
+                    opened.assert_awaited_once_with(serial=identity,connection_type="USB",autopair=False)
+                    storage.assert_awaited_once_with(fake,app)
+                    exchange.assert_awaited_once()
+                else:
+                    with self.assertRaises(e.Halt):
+                        await e.enroll(app,{identity.lower()} if allowed else set())
+                    storage.assert_not_awaited()
+                    exchange.assert_not_awaited()
+                    if not allowed or len(devices)!=1:
+                        opened.assert_not_awaited()
+
     def test_proof_and_certs(self):
         now=int(time.time())
         raw=make(now)
         req, reply, end=e.create_request(raw,device,identity,now)
+        self.assertEqual(req["HostName"], "Skydive " + e.BUILD)
         certs=json.loads(reply)
         self.assertEqual(end,now+240)
         self.assertEqual(set(req["PairRecord"]),{"HostID","SystemBUID","RootCertificate","DeviceCertificate","HostCertificate"})

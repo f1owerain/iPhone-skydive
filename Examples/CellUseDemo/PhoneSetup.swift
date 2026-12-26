@@ -948,6 +948,7 @@ struct PhoneSetup: View {
             guard !Task.isCancelled else { return }
             await model.captureConnectionFailure(for: selected, stage: phoneCheck)
             guard !Task.isCancelled else { return }
+            if await showDedicatedFailure(justPaired: justPaired) { return }
             if justPaired { model.pairingFailed(.connectionFailed) }
             if let step = PhoneSetupRecovery(issue:issue) { recovery = step }
             let reason: SetupJourney.Reason = switch issue {
@@ -974,6 +975,7 @@ struct PhoneSetup: View {
         }
         await model.captureConnectionFailure(for: selected, stage: phoneCheck)
         guard !Task.isCancelled else { return }
+        if await showDedicatedFailure(justPaired: justPaired) { return }
         let failure = model.lastFailure
         if failure == nil, let check = phoneCheck, check != .discovery {
             if justPaired { model.pairingFailed(.connectionFailed) }
@@ -1014,6 +1016,18 @@ struct PhoneSetup: View {
         }
         if justPaired { model.pairingFailed(.connectionFailed) }
         explain("Skydive 无法连接这台 iPhone。请检查网络连接、解锁手机，并检查 Skydive 的“本地网络”权限。",settings:true)
+    }
+
+    private func showDedicatedFailure(justPaired: Bool) async -> Bool {
+        guard let checkpoint = model.failedPhoneCheck?.route.checkpoint,
+              checkpoint.deviceTrustCode != nil, let hint = checkpoint.guidance else { return false }
+        if model.hasSession || model.connecting { await model.stop() }
+        guard !Task.isCancelled else { return true }
+        if justPaired { model.pairingFailed(.connectionFailed) }
+        recovery = .verification
+        setupFailure = .secureConnectionFailed
+        fail(hint, settings: checkpoint == .syncDenied)
+        return true
     }
 
     private func fail(_ text:String,settings:Bool = false,pair:Bool = false) {

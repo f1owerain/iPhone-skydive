@@ -2326,7 +2326,7 @@
          "pair_verify",
          "pair_verify_m2_authentication",
          "pair_verify_m2_decryption",
-@@ -240,6 +255,10 @@
+@@ -240,6 +255,21 @@
          "pair_verify_protocol",
          "pair_verify_timeout",
          "pair_verify_transport",
@@ -2334,10 +2334,21 @@
 +        "pair_hello_reset",
 +        "pair_hello_timeout",
 +        "pair_hello_transport",
++        "device_trust_store",
++        "device_trust_identity",
++        "device_sync_failed",
++        "device_trust_session",
++        "device_developer_service",
++        "device_developer_timeout",
++        "device_sync_denied",
++        "device_sync_refused",
++        "device_sync_unreachable",
++        "device_sync_timeout",
++        "device_sync_changed",
          "pairing_listener",
          "rsd_handshake",
          "rotation",
-@@ -472,7 +491,7 @@
+@@ -472,7 +502,7 @@
              peerIdentifier,
              maximumUTF8Length: 256
          )
@@ -2346,7 +2357,7 @@
              displayName,
              maximumUTF8Length: 256
          )
-@@ -577,6 +596,7 @@
+@@ -577,6 +607,7 @@
  {
      public let authTags: [Data]
      public let endpoint: NativeResolvedEndpoint
@@ -2354,7 +2365,7 @@
      public let identifier: UUID
  
      public init(
-@@ -594,6 +614,7 @@
+@@ -594,6 +625,7 @@
          }
          self.authTags = authTags
          self.endpoint = endpoint
@@ -2362,7 +2373,7 @@
          self.identifier = identifier
      }
  
-@@ -621,6 +642,21 @@
+@@ -621,6 +653,21 @@
  }
  
  enum NativeSessionValidation {
