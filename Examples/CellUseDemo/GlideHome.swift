@@ -1378,8 +1378,7 @@ private struct RunEventRow: View {
 }
 
 struct PhoneTapCheck: View {
-    var beginOnAppear = false
-    @State private var beganOnAppear = false
+    @AppStorage(DeviceTrust.statusKey) private var trustState = 0
     @AppStorage(PhoneSetupRecovery.key) private var recovery = PhoneSetupRecovery.none
     @AppStorage("glide.lastPhone") private var lastPhone: String?
     let model: ProbeModel
@@ -1454,6 +1453,9 @@ struct PhoneTapCheck: View {
                 VStack(spacing: 12) {
                     Text("屏幕画面仅保留在这台 iPhone 上。测试使用当前本机通道，不会启动 ChatGPT。")
                         .foregroundStyle(.secondary).font(.footnote)
+                    if DeviceTrust.enabled && trustState >= 11 && !running && !passed {
+                        Text(DeviceTrust.summary(trustState)).font(.footnote)
+                    }
                     Button {
                         passed = false
                         interrupted = false
@@ -1485,15 +1487,6 @@ struct PhoneTapCheck: View {
             }
         }
         .onDisappear { if running { model.cancelSelfTap() } }
-        .task {
-            guard beginOnAppear, !beganOnAppear, !running, phase == .active else { return }
-            beganOnAppear = true
-            do { try await Task.sleep(for:.milliseconds(900)) } catch { return }
-            guard !Task.isCancelled, !running, !passed, phase == .active,
-                  !model.backgrounded, DeviceTrust.enabled else { return }
-            interrupted = false
-            running = true
-        }
         .task(id: running) {
             if running { await check() }
         }

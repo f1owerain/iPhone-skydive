@@ -30,18 +30,18 @@ struct DeviceTrustSection: View {
                 Button("取消本次准备",role:.cancel) { ticket = nil; preparing = false }
             } else {
                 Text("只在首次设置时连接电脑，打开专用授权工具。配对后由这台 iPhone 直接验证开发服务。无需切换 VPN。")
-                Button("USB 授权并在本页自动自检") {
+                Button("一次性 USB 授权并打开自检") {
                     guard allowed else { return }
                     message = ""
                     preparing = true
                     ticket = UUID()
                 }.disabled(!allowed)
-                Text("这会授予 Skydive 设备开发权限。专用私钥保存在这台手机的钥匙串。确认信任后请保持竖屏并松手，应用只在测试页轻点、滑动和输入随机数字，不启动共享。")
+                Text("这会授予 Skydive 设备开发权限。专用私钥保存在这台手机的钥匙串。确认信任后，在自检页点一次「开始测试」，保持竖屏并松手。测试只在此页进行，不启动共享。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if !message.isEmpty { Text(message).font(.footnote) }
         }
-        .sheet(isPresented:$showingTest) { PhoneTapCheck(beginOnAppear:true,model:model) }
+        .sheet(isPresented:$showingTest) { PhoneTapCheck(model:model) }
         .alert("移除这台 iPhone 上的专用密钥？",isPresented:$removing) {
             Button("取消",role:.cancel) {}
             Button("移除",role:.destructive) {
