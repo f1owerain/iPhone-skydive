@@ -98,6 +98,20 @@ def check_project():
     require("private var manualSwitch = false" in panel and "manualSwitch || action == .stop" in panel and
             "manualSwitch || request.action == .stop" in panel and "if manualSwitch { modes }" in panel,
             "Manual VPN controls must be locked on entry and confirmed again")
+    home = source("Examples/CellUseDemo/GlideHome.swift")
+    connection = source("Examples/CellUseDemo/HomeConnection.swift")
+    relay = source("Examples/CellUseDemo/HomeRelay.swift")
+    require('if offerHomeConnect { requestHomeConnection() }' in home and
+            'Text("允许并记住")' in home and 'Button(action: returnFromHome)' in home and
+            'Button("忘记家庭模式授权")' in panel and "homeEnabled = true" in home,
+            "Home mode must be user initiated and revocable")
+    require(connection.index('try await relay.preflight()') < connection.index('try await activate(model)') <
+            connection.index('ShadowrocketConnection.inspectRoute') < connection.index('ChatGPTReachability.afterSwitch()') <
+            connection.index('model.restorePhone(requireLoopback: true)') and
+            'launch: .local' in connection and 'context.stillValid' in connection and
+            'HomeRelay.current() == relay' in connection and 'live.start(' not in connection and
+            'proxy.allowFailover = false' in relay and 'configuration.allowsCellularAccess = false' in relay,
+            "Home route, preflight or consent checks missing")
     imports = source("Examples/CellUseDemo/SkydiveSubscription.swift")
     single = imports.split("static func single(", 1)[-1].split("private static func parse(", 1)[0]
     require("if checkNodes { nodeImport }" in panel and
@@ -127,7 +141,7 @@ def check_project():
             "Incomplete embedded target")
     require(all(t in overlay for t in ("SKYDIVE_PROXY_EXTENSION", "libSkyProxy.a", "libSkyProfiles.a")),
             "Embedded networking archive configuration missing")
-    require("@ViewBuilder\n    private var modes" in panel and "InternetChoice = .external" in panel and "book.launch(choice)" in panel
+    require("@ViewBuilder\n    private var modes" in panel and "InternetChoice = .local" in panel and "book.launch(choice)" in panel
             and "request.launch" in panel and "if launch.scope == .local" in
             source("Sources/CellUseEmbeddedTunnel/CellUseTunnelController.swift"), "Missing manual rule selection")
     for name in ["Host", "Tunnel"]:

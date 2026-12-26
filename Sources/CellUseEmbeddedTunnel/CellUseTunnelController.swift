@@ -72,6 +72,7 @@ public final class CellUseTunnelController {
     public func connect(configuration: TunnelConfiguration = .standard,
                         displayName: String = "cell-use local connection",
                         launch: TunnelLaunch = .local,
+                        reuseSavedLocal: Bool = false,
                         eligible: @MainActor () -> Bool = { true },
                         confirmSwitch: @MainActor () async -> Bool = { false }) async throws {
         guard !busy else { throw TunnelError.operationInProgress }
@@ -112,19 +113,27 @@ public final class CellUseTunnelController {
         ) else { return }
         try checkCancellation()
         guard eligible(), approval.permits(try ExistingLocalRoute.activeTunnels()) else { throw TunnelError.configurationInUse }
-        let tunnel = NETunnelProviderProtocol()
-        tunnel.providerBundleIdentifier = providerBundleIdentifier
-        tunnel.serverAddress = configuration.deviceAddress
-        var persisted = configuration.providerValues
-        persisted["skydive.mode"] = launch.scope.rawValue
-        tunnel.providerConfiguration = persisted
-        tunnel.disconnectOnSleep = false
-        manager.protocolConfiguration = tunnel
-        manager.localizedDescription = displayName
-        manager.isEnabled = true
-        manager.isOnDemandEnabled = false
-        try await manager.saveToPreferences()
-        try checkCancellation()
+        let previous = manager.protocolConfiguration as? NETunnelProviderProtocol
+        let matches = reuseSavedLocal && launch.scope == .local && configuration == .standard &&
+            manager.isEnabled && !manager.isOnDemandEnabled && manager.connection.status == .disconnected &&
+            previous?.providerBundleIdentifier == providerBundleIdentifier && configuredScope == .local &&
+            previous?.disconnectOnSleep == false && previous?.serverAddress == configuration.deviceAddress &&
+            (try? TunnelConfiguration(providerValues: previous?.providerConfiguration)) == configuration
+        if !matches {
+            let tunnel = NETunnelProviderProtocol()
+            tunnel.providerBundleIdentifier = providerBundleIdentifier
+            tunnel.serverAddress = configuration.deviceAddress
+            var persisted = configuration.providerValues
+            persisted["skydive.mode"] = launch.scope.rawValue
+            tunnel.providerConfiguration = persisted
+            tunnel.disconnectOnSleep = false
+            manager.protocolConfiguration = tunnel
+            manager.localizedDescription = displayName
+            manager.isEnabled = true
+            manager.isOnDemandEnabled = false
+            try await manager.saveToPreferences()
+            try checkCancellation()
+        }
         // Reload the saved configuration before requesting its connection.
         try await manager.loadFromPreferences()
         try checkCancellation()

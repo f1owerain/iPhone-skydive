@@ -5,7 +5,7 @@
 
 用中文告诉 Skydive 想做什么，它会根据共享的 iPhone 画面尝试轻点、滑动、输入文字或打开应用。这个社区版本基于 [anandx/skydive-ios](https://github.com/anandx/skydive-ios/tree/42217f274467e1bb375b81fd816a3a921d20c469)，提供简体中文界面、本机连接与外部 VPN 支持、可编辑提示词和本地诊断日志。
 
-**[125 开发版说明](Docs/125.md)**　主分支改进 Trojan 导入，可在保留当前 VPN 时检查订阅或单节点。沿用 [124 的桌面优先、应用试开和三步自检](Docs/124.md)。下方安装文件及 Windows 签名包仍对应 123。
+**[130 家庭模式](CHANGELOG.md)**　内置 VPN 版可在已配对的手机上点「连接家庭模式」。需要同一家庭网段的电脑提供 HTTP 代理，Wi-Fi 的「配置代理」使用电脑的局域网 IPv4 和端口 17896。请保持「配置 IP」自动。确认后可能断开现用 VPN。主页不会主动发起共享。仅在自己的可信网络使用。下方安装文件及 Windows 签名包仍对应 123。
 
 **[123 版与更新说明](https://github.com/f1owerain/iPhone-skydive/releases/tag/v0.30.0-123)**　·　[Windows 付费开发者签名工具](Tools/Windows123/README.md)　·　[从源码构建](Docs/releasing.md)　·　[Windows 签名安装](Docs/Shadowrocket-安装说明.md)　·　[诊断日志](Docs/诊断日志.md)
 

@@ -26,8 +26,32 @@ extension ChatGPTReachability.Result {
     }
 }
 
-/// The only VPN switch controls in the production app. A foreground refresh
-/// reads network state. It never grants consent or starts the packet tunnel.
+/// Both explicit entry points share these operations. A foreground refresh
+/// only reads state and cannot grant access or start a tunnel.
+@MainActor
+enum VPNOperations {
+    #if SKYDIVE_EMBEDDED_VPN
+    static func start(model: ProbeModel, launch: TunnelLaunch,
+                      eligible: @MainActor () -> Bool) async throws {
+        guard eligible() else { throw TunnelError.configurationInUse }
+        try ChatHTTP.arm(launch)
+        do {
+            try await model.embeddedVPN.connect(displayName: "Skydive 本机连接", launch: launch,
+                reuseSavedLocal: launch.scope == .local,
+                eligible: { eligible() }, confirmSwitch: { eligible() })
+        } catch {
+            if launch.scope == .chat { ChatHTTP.clear() }
+            throw error
+        }
+        if launch.scope != .chat { ChatHTTP.clear() }
+    }
+    #endif
+
+    static func returnToProxy(model: ProbeModel, context: VPNChangeContext) async throws {
+        try await model.localConnection.openInternetProxy(afterConfirmation: context)
+    }
+}
+
 @MainActor
 struct LocalVPNView: View {
     let model: ProbeModel
@@ -52,7 +76,9 @@ struct LocalVPNView: View {
     @State private var checkNodes = false
     @AppStorage("skydive.lastManualResult") private var lastResult = ""
     @State private var recordStart = false
-    @AppStorage("skydive.internet.choice") private var choice: InternetChoice = .external
+    @AppStorage("skydive.internet.choice") private var choice: InternetChoice = .local
+    @AppStorage(HomeRelay.enabledKey) private var homeEnabled = true
+    @AppStorage(HomeRelay.approvalKey) private var approvedRelay = ""
     @AppStorage("skydive.internet.lan") private var lan: InternetPolicy.LAN = .direct
     @AppStorage("skydive.internet.dns") private var dns: InternetPolicy.DNS = .cloudflare
     @AppStorage("skydive.internet.ipv6") private var ipv6: InternetPolicy.IPv6 = .proxy
@@ -164,7 +190,7 @@ struct LocalVPNView: View {
                 guard eligible() else { throw TunnelError.configurationInUse }
                 switch request.action {
                 case .internet:
-                    try await model.localConnection.openInternetProxy(afterConfirmation: request.context)
+                    try await VPNOperations.returnToProxy(model: model, context: request.context)
                     message = "已请求打开小火箭。请确认连接状态，再查看下方的 HTTPS 检测。"
                 #if !SKYDIVE_EMBEDDED_VPN
                 case .stop: return
@@ -177,15 +203,7 @@ struct LocalVPNView: View {
                     }
                     recordStart = false
                     saveResult("已确认启动，等待系统返回。")
-                    try ChatHTTP.arm(request.launch)
-                    do {
-                        try await model.embeddedVPN.connect(displayName: "Skydive 本机连接", launch: request.launch,
-                            eligible: { eligible() }, confirmSwitch: { eligible() })
-                    } catch {
-                        if request.launch.scope == .chat { ChatHTTP.clear() }
-                        throw error
-                    }
-                    if request.launch.scope != .chat { ChatHTTP.clear() }
+                    try await VPNOperations.start(model: model, launch: request.launch, eligible: { eligible() })
                     recordStart = true
                     saveResult(model.embeddedVPN.usingExistingRoute ? "已保留原回环。" : "内置 VPN 已连接，正在复查。")
                     message = model.embeddedVPN.usingExistingRoute
@@ -457,6 +475,19 @@ struct LocalVPNView: View {
             if operation != nil && !downloading { ProgressView("正在处理…") }
             if !message.isEmpty { Section { Text(message) } }
             #if SKYDIVE_EMBEDDED_VPN
+            Section {
+                Toggle("首页优先连接家庭模式", isOn: $homeEnabled)
+                    .disabled(!idle || pending != nil)
+                    .onChange(of: homeEnabled) { _, enabled in
+                        if !enabled { approvedRelay = "" }
+                    }
+                if !approvedRelay.isEmpty {
+                    Button("忘记家庭模式授权") { approvedRelay = "" }
+                        .disabled(!idle || pending != nil)
+                }
+            } footer: {
+                Text("在家庭 Wi-Fi 下手动打开电脑 Clash。首页会先检查 Wi-Fi 代理，再使用仅本机控制。首次确认后记住这台代理，换地址需再次确认。关闭或忘记授权不会断开正在使用的连接。")
+            }
             if !importing && book.matches && !book.review.current.isEmpty && !book.verified {
                 Section("当前节点复查") {
                     Text(book.review.current)
@@ -470,7 +501,7 @@ struct LocalVPNView: View {
             Section {
                 Label(manualSwitch ? "允许本页手动切换" : "保留当前 VPN",
                       systemImage: manualSwitch ? "arrow.triangle.2.circlepath" : "lock.shield.fill")
-                Text("打开、共享、断线重试和停止都不会自动切换 VPN。使用小火箭时无需再次连接或填写订阅。")
+                Text("只有点首页家庭连接、切回小火箭或确认手动切换时才会更换 VPN。打开应用、共享、断线重试和停止都不会自动切换。")
             }
             if !manualSwitch {
                 DeviceTrustSection(model: model, available: idle && pending == nil && allowSetup,

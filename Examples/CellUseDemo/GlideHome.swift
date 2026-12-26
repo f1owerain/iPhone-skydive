@@ -111,6 +111,91 @@ struct GlideHome: View {
         account.needsInitialCheck(returning:returning)
     }
 
+    @State private var homeStep = ""
+    #if SKYDIVE_EMBEDDED_VPN
+    @AppStorage(HomeRelay.enabledKey) private var homeEnabled = true
+    @AppStorage(HomeRelay.returnKey) private var offerHomeReturn = false
+    @State private var homeRequest: HomeRequest?
+    @State private var homeConnected = false
+    #endif
+
+    private var offerHomeConnect: Bool {
+        #if SKYDIVE_EMBEDDED_VPN
+        homeEnabled && returning && account.signedIn && !account.busy && !account.checkingAccess &&
+        !needsInitialCheck && !account.skydiveAccessDenied && !account.needsAccessDecision &&
+        !account.requiresAccessRecheck && account.availability != .unavailable &&
+        recovery != .pairAgain && !live.active && reconnect == nil && !model.hasSession &&
+        !model.connecting && !model.closing && !setup && !localTest
+        #else
+        false
+        #endif
+    }
+
+    private func requestHomeConnection() {
+        #if SKYDIVE_EMBEDDED_VPN
+        guard offerHomeConnect, phase == .active, homeRequest == nil else { return }
+        problem = ""
+        do {
+            let request = try HomeRequest()
+            if UserDefaults.standard.string(forKey: HomeRelay.approvalKey) == request.relay.token {
+                connectAtHome(request)
+            } else {
+                homeRequest = request
+            }
+        } catch {
+            problem = (error as? HomeLinkFailure ?? .switched).localizedDescription
+        }
+        #endif
+    }
+
+    #if SKYDIVE_EMBEDDED_VPN
+    private func connectAtHome(_ request: HomeRequest) {
+        guard offerHomeConnect, phase == .active else { return }
+        problem = ""
+        restoreFailed = false
+        homeConnected = false
+        live.clearSessionMessage()
+        reconnect = Task { @MainActor in
+            defer { homeStep = ""; reconnect = nil }
+            do {
+                try await request.connect(model) { homeStep = $0 }
+                try Task.checkCancellation()
+                guard phase == .active, !live.active, !model.backgrounded else { throw CancellationError() }
+                recovery = .none
+                homeConnected = true
+                SupportTrace.log(.link, "家庭模式画面和触控已就绪")
+            } catch {
+                if Task.isCancelled || error is CancellationError {
+                    if model.hasSession && !model.closing { await model.stop() }
+                    return
+                }
+                if let issue = error as? HomeLinkFailure { problem = issue.localizedDescription }
+                else if let issue = error as? DiscoveryIssue { problem = issue.guidance }
+                else if error is GlideReconnectError { problem = HomeLinkFailure.phone.localizedDescription }
+                else { problem = HomeLinkFailure.unavailable.localizedDescription }
+                SupportTrace.log(.link, "家庭模式准备未完成", .warning)
+            }
+        }
+    }
+
+    private func returnFromHome() {
+        guard phase == .active, !live.active, reconnect == nil, offerHomeReturn else { return }
+        problem = ""
+        homeStep = "正在切回小火箭"
+        homeConnected = false
+        reconnect = Task { @MainActor in
+            defer { homeStep = ""; reconnect = nil }
+            do {
+                try await HomeRequest.returnToProxy(model)
+                offerHomeReturn = false
+                model.clearVPNWarning()
+            } catch {
+                if !Task.isCancelled { problem = HomeLinkFailure.handoff.localizedDescription }
+            }
+        }
+    }
+    #endif
+
     private func checkAccess(retry: Bool = false) async {
         guard let result = await account.checkAccess(), !Task.isCancelled else { return }
         if result == .unknown && account.accessFailure == .malformed &&
@@ -157,6 +242,11 @@ struct GlideHome: View {
     }
 
     private var title: String {
+        if !homeStep.isEmpty { return homeStep }
+        if offerHomeConnect { return "家庭模式" }
+        #if SKYDIVE_EMBEDDED_VPN
+        if homeConnected && model.readyToStream && !live.active && reconnect == nil { return "画面和触控已就绪" }
+        #endif
         if reconnect != nil { return "正在准备…" }
         if live.connected {
             if let issue = live.issue { return issue.title }
@@ -188,6 +278,8 @@ struct GlideHome: View {
         return canStart ? "准备好了吗？" : "连接这台 iPhone"
     }
     private var subtitle: String {
+        if offerHomeConnect { return "请在电脑上打开 Clash。连接会使用家庭 Wi-Fi 代理和仅本机控制，可能断开小火箭。" }
+        if !homeStep.isEmpty { return "保持 iPhone 解锁。麦克风和屏幕共享尚未启动。" }
         if reconnect != nil { return "连接期间请让 iPhone 保持竖屏。" }
         if showVPNWarning { return model.vpnRecoveryHint }
         if resumingSetup {
@@ -250,6 +342,9 @@ struct GlideHome: View {
 
     private func handleShortcut() {
         guard phase == .active, SkydiveLaunch.shared.consume() else { return }
+        #if SKYDIVE_EMBEDDED_VPN
+        guard homeRequest == nil else { return }
+        #endif
         SupportTrace.log(.app,"前台收到操作按钮或快捷指令请求",.info,
             [.active:live.active ? 1 : 0,.pending:reconnect != nil ? 1 : 0,.confirmed:shortcutConsent ? 1 : 0])
         guard !live.active, reconnect == nil, !account.busy, !setup, !localTest, !pictureGuide, !connectionHelp,
@@ -503,8 +598,9 @@ struct GlideHome: View {
         GeometryReader { geo in
             let compact = geo.size.height < 690 || textSize >= .xxLarge
             let replySpacing = compact ? 20.0 : min(56,geo.size.height * 0.07)
-            let prioritizeVPNCheck = showVPNWarning && account.signedIn
-            let primaryTitle = prioritizeVPNCheck ? (model.checkingVPN ? "正在检查…" : "重新检查") : actionTitle
+            let prioritizeVPNCheck = showVPNWarning && account.signedIn && !offerHomeConnect
+            let primaryTitle = offerHomeConnect ? "连接家庭模式" :
+                (prioritizeVPNCheck ? (model.checkingVPN ? "正在检查…" : "重新检查") : actionTitle)
             let content = VStack(spacing:0) {
                 HStack(spacing:7) {
                     Image("SkydiveMark").resizable().frame(width:23,height:23)
@@ -640,7 +736,7 @@ struct GlideHome: View {
                 }
                 if !live.active && !account.busy && reconnect == nil {
                     if !problem.isEmpty { Text(problem).foregroundStyle(.red).padding(.top,16) }
-                    else if showVPNWarning {
+                    else if showVPNWarning && !offerHomeConnect {
                         VPNRecoveryActions(model:model, showCheckAgain: !prioritizeVPNCheck) {
                             model.clearVPNWarning()
                             model.localConnection.disconnect()
@@ -668,13 +764,16 @@ struct GlideHome: View {
                     sessionControls
                 } else {
                     Button {
-                        if prioritizeVPNCheck { model.checkVPNReachability() }
+                        if offerHomeConnect { requestHomeConnection() }
+                        else if prioritizeVPNCheck { model.checkVPNReachability() }
                         else if let reconnect { reconnect.cancel() }
                         else if account.busy { login?.cancel() }
                         else { beginSharing(fromShortcut:false) }
                     } label: {
                         HStack(spacing:10) {
-                            if prioritizeVPNCheck || account.skydiveAccessDenied {
+                            if offerHomeConnect {
+                                Image(systemName:"house.fill").font(.title3.weight(.semibold))
+                            } else if prioritizeVPNCheck || account.skydiveAccessDenied {
                                 Image(systemName:"arrow.clockwise").font(.title3.weight(.semibold))
                             } else if account.availability == .unavailable {
                                 Image(systemName:"person.crop.circle").font(.title3.weight(.semibold))
@@ -695,6 +794,19 @@ struct GlideHome: View {
                         .contentShape(Capsule())
                     }.buttonStyle(.plain).frame(maxWidth:380)
                     .disabled(account.checkingAccess || needsInitialCheck || (prioritizeVPNCheck && model.checkingVPN))
+                    #if SKYDIVE_EMBEDDED_VPN
+                    if offerHomeReturn && reconnect == nil && !account.busy && !account.checkingAccess {
+                        Button(action: returnFromHome) {
+                            Label(model.hasSession ? "结束控制并切回小火箭" : "切回小火箭",
+                                  systemImage: "arrow.uturn.backward")
+                        }.frame(minHeight:44)
+                    }
+                    if offerHomeConnect {
+                        Button(canStart ? "沿用当前 VPN 开始共享" : "使用其他方式连接") {
+                            beginSharing(fromShortcut:false)
+                        }.font(.subheadline).frame(minHeight:44)
+                    }
+                    #endif
                     if prioritizeVPNCheck {
                         Button("仍要尝试") { beginSharing(fromShortcut:false) }
                             .frame(minHeight:44)
@@ -769,6 +881,21 @@ struct GlideHome: View {
             }
         }
         .coordinateSpace(name:"home")
+        #if SKYDIVE_EMBEDDED_VPN
+        .alert(item:$homeRequest) { request in
+            Alert(title: Text("允许家庭模式连接这台电脑？"),
+                  message: Text("将通过 Wi-Fi 代理 \(request.relay.host) 检查 ChatGPT，再启用仅本机控制。这可能断开小火箭。以后点击连接会复用这项许可。可在「本机 VPN」撤回，开始共享仍由你决定。"),
+                  primaryButton: .default(Text("允许并记住")) {
+                      guard offerHomeConnect, phase == .active, request.context.stillValid,
+                            HomeRelay.current() == request.relay else {
+                          problem = HomeLinkFailure.switched.localizedDescription
+                          return
+                      }
+                      UserDefaults.standard.set(request.relay.token, forKey: HomeRelay.approvalKey)
+                      connectAtHome(request)
+                  }, secondaryButton: .cancel(Text("取消")))
+        }
+        #endif
         .sheet(isPresented:$compose,onDismiss:{ draftText = "" }) { instructionPanel }
         .task(id:account.availability) {
             guard account.availability == .available else {
@@ -948,6 +1075,9 @@ struct GlideHome: View {
         }
         .onChange(of:phase) { _, phase in
             if phase == .background {
+                #if SKYDIVE_EMBEDDED_VPN
+                homeRequest = nil
+                #endif
                 resumeAfterNotifications = false
                 returnedFromSession = live.streaming
                 reconnect?.cancel()

@@ -104,7 +104,7 @@ enum PreparationStep: UInt8 {
     }
 
     // Called only following an explicit Start. Never start pairing here.
-    func restorePhone() async throws {
+    func restorePhone(requireLoopback: Bool = false) async throws {
         try Task.checkCancellation()
         if readyToStream && canDiscoverPhone { return }
         guard agentRun?.active != true, !pairing else { throw GlideReconnectError.busy }
@@ -121,6 +121,7 @@ enum PreparationStep: UInt8 {
         catch is CancellationError { throw CancellationError() }
         catch { try Task.checkCancellation(); throw GlideReconnectError.tunnel }
         try Task.checkCancellation()
+        if requireLoopback && routeMode != .skyPhone { throw GlideReconnectError.tunnel }
         await prepare()
         try Task.checkCancellation()
         guard initialized else { throw GlideReconnectError.network }
@@ -142,7 +143,7 @@ enum PreparationStep: UInt8 {
         }
         var lastStage: PhoneCheck?
         do {
-            try await waitForPhone(selected, check: { lastStage = $0 })
+            try await waitForPhone(selected, requireLoopback: requireLoopback, check: { lastStage = $0 })
         } catch {
             if !Task.isCancelled { await captureConnectionFailure(for: selected, stage: lastStage) }
             if !closing && (hasSession || connecting) { await stop() }
@@ -150,7 +151,7 @@ enum PreparationStep: UInt8 {
         }
     }
 
-    func waitForPhone(_ selected: DeviceSummary, preparingImage: Bool = false,
+    func waitForPhone(_ selected: DeviceSummary, preparingImage: Bool = false, requireLoopback: Bool = false,
                       check: (PhoneCheck) -> Void = { _ in },
                       progress: (PreparationStep) -> Void = { _ in }) async throws {
         try Task.checkCancellation()
@@ -177,6 +178,7 @@ enum PreparationStep: UInt8 {
                 if latest.1 == "failed" || latest.1 == "exhausted" { throw DiscoveryIssue.verificationFailed }
             }
             guard let connected, !backgrounded, !closing, canStart else { throw DiscoveryIssue.vpnDisconnected }
+            if requireLoopback && !connected { throw DiscoveryIssue.vpnDisconnected }
             let snapshot = discoverySnapshots
             // A lost reflector may leave a valid, authenticated local service.
             // A new browser and a new snapshot are mandatory on either path.

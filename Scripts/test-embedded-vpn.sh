@@ -61,6 +61,25 @@ public enum NEVPNStatus { case connected, reasserting, connecting, disconnecting
         typealias Manager = NETunnelProviderManager
         typealias Local = ExistingLocalRoute
         let id = "test.device.tunnel"
+        let home = HomeRelay(wifi: "192.168.7.2", server: "192.168.7.4", port: 17896)!
+        precondition(HomeRelay(wifi: "10.0.2.2", server: "10.0.2.9", port: 17896) != nil)
+        precondition(HomeRelay(wifi: "172.19.2.2", server: "172.19.2.9", port: 17896) != nil)
+        precondition(HomeRelay(wifi: "192.168.7.2", server: home.host, port: 8080) == nil)
+        for host in ["", "192.168.7.2", "192.168.7.0", "192.168.7.255", "192.168.7.04",
+                     "192.168.8.4", "192.168.7.256", "127.0.0.1", "host", "192.168.7.4:80", "::1"] {
+            precondition(HomeRelay(wifi: "192.168.7.2", server: host, port: 17896) == nil)
+        }
+        precondition(HomeRelay(wifi: "203.0.113.2", server: "203.0.113.4", port: 17896) == nil)
+        for bits in 0..<64 {
+            let permitted = home.permits(current: bits & 1 == 0 ? home : nil, enabled: bits & 2 == 0,
+                confirmed: bits & 4 == 0, foreground: bits & 8 == 0, cancelled: bits & 16 != 0,
+                unchangedVPN: bits & 32 == 0)
+            precondition(permitted == (bits == 0))
+        }
+        let moved = HomeRelay(wifi: "192.168.7.2", server: "192.168.7.5", port: 17896)!
+        precondition(!home.permits(current: moved, enabled: true, confirmed: true, foreground: true,
+                                   cancelled: false, unchangedVPN: true))
+        print("Home relay: private Wi-Fi proxy, address changes and 64 consent/cancellation combinations passed")
         let app = CellUseTunnelController(providerBundleIdentifier: id)
         let other = Manager()
         let proto = NETunnelProviderProtocol()
@@ -143,6 +162,21 @@ public enum NEVPNStatus { case connected, reasserting, connecting, disconnecting
         do { _ = try TunnelLaunch.read(values: ruleSettings, options: rules.options); fatalError() }
         catch TunnelError.invalidConfiguration {}
         print("TUN rule transfer, rule size cap and LAN policy passed")
+        try reopened.stopOwnProfile()
+        Local.echo = nil
+        let beforeLocal = Manager.writes
+        try await reopened.connect(reuseSavedLocal: true, confirmSwitch: { true })
+        precondition(Manager.writes == beforeLocal + 1 && reopened.configuredScope == .local)
+        try reopened.stopOwnProfile()
+        let beforeRestart = own.connection.starts
+        try await reopened.connect(reuseSavedLocal: true, confirmSwitch: { true })
+        try await reopened.connect(reuseSavedLocal: true, confirmSwitch: { fatalError("duplicate restart") })
+        precondition(own.connection.starts == beforeRestart + 1 && Manager.writes == beforeLocal + 1)
+        try reopened.stopOwnProfile()
+        do { try await reopened.connect(reuseSavedLocal: true, eligible: { false }, confirmSwitch: { true }); fatalError() }
+        catch TunnelError.configurationInUse {}
+        precondition(own.connection.starts == beforeRestart + 1 && Manager.writes == beforeLocal + 1)
+        print("Home mode: replaces stale mode only once, reuses saved local profile and stops on cancellation")
         print("Scoped and global options, stale mode rejection, no credential persistence and explicit restart passed")
         Manager.saved.append(own)
         do { _ = try await reopened.refreshOwnStatus(); fatalError() } catch TunnelError.invalidConfiguration {}
@@ -151,6 +185,7 @@ public enum NEVPNStatus { case connected, reasserting, connecting, disconnecting
 }
 SWIFT
 swiftc -swift-version 6 -package-name CellUse -parse-as-library \
+    Examples/CellUseDemo/HomeRelay.swift \
     Sources/CellUseTunnel/{TunnelConfiguration,VPNRoutePolicy}.swift \
     "$tmp/Controller.swift" "$tmp/Checks.swift" -o "$tmp/test"
 "$tmp/test"
