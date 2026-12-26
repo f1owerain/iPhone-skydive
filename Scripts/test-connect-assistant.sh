@@ -21,7 +21,9 @@ for command in ["click", "drag", "scroll", "text", "press", "open", "launch", "u
 precondition(PictureResponse.parse(["type":"computer.ink", "tool":"text1", "text":"提示"]) == .words("提示"))
 precondition(PictureResponse.parse(["type":"computer.ink", "tool":"text1"]) == .reject)
 precondition(PictureResponse.parse(["type":"computer.hangup"]) == .end)
-print("Verified 126 line classification and read-only picture response policy")
+print("Verified 127 line classification and read-only picture response policy")
 SWIFT
 swiftc -swift-version 6 Examples/SharedBrand/SessionNote.swift Examples/CellUseDemo/{LineReview,PictureGuide}.swift "$tmp/main.swift" -o "$tmp/check"
 "$tmp/check"
+swiftc -swift-version 6 -parse-as-library -DLINE_REVIEW_TESTS Examples/CellUseDemo/LineReview.swift Scripts/test-subscription-review.swift -o "$tmp/subscription"
+"$tmp/subscription"

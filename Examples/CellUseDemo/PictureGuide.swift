@@ -282,8 +282,9 @@ private final class PictureEvents: NSObject, RTCDataChannelDelegate {
                             .privacySensitive()
                     }
                     if !call.busy {
+                        let hasPicture = image != nil
                         PhotosPicker(selection: $selection, matching: .images) {
-                            Label(image == nil ? "选一张截图" : "更换图片", systemImage: "photo")
+                            Label(hasPicture ? "更换图片" : "选一张截图", systemImage: "photo")
                         }
                         Toggle("使用麦克风", isOn: $voice)
                     }

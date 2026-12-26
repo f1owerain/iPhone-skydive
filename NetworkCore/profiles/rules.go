@@ -143,8 +143,16 @@ func readSR(l string) Map {
 			}
 		case "udp-relay", "udp":
 			m["udp"] = v
-		case "server-name", "peer", "sni":
-			m["sni"] = v
+		case "server-name", "servername", "peer", "sni":
+			identity := text(m["sni"])
+			if m["type"] == "trojan" {
+				if !mergeName(&identity, v) {
+					return nil
+				}
+				m["sni"] = identity
+			} else {
+				m["sni"] = v
+			}
 		case "tfo", "fast-open":
 			// Optional TCP hints never change the verified endpoint.
 		case "obfs":

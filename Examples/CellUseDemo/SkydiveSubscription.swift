@@ -47,38 +47,6 @@ enum InternetChoice: String, CaseIterable, Identifiable {
     }
 }
 
-struct InternetNode: Codable, Sendable, Identifiable {
-    let id: String
-    let name: String
-    let kind: String
-    let udp: Bool
-    let payload: Data
-}
-
-struct SubscriptionList: Codable, Sendable {
-    let failure: String?
-    let enforced: Int?
-    let blocked: Int?
-    let unsupported: Int?
-    let duplicates: Int?
-    let nodes: [InternetNode]
-    let skipped: Int
-    let rules: Data
-    let ruleCount: Int
-    let skippedRules: Int
-
-    var summary: String {
-        var parts = ["已导入 \(nodes.count) 条"]
-        if let enforced, enforced > 0 { parts.append("\(enforced) 条已改用严格证书验证") }
-        if let blocked, blocked > 0 { parts.append("证书选项冲突 \(blocked)") }
-        if let unsupported, unsupported > 0 { parts.append("不支持的传输 \(unsupported)") }
-        if let duplicates, duplicates > 0 { parts.append("重复 \(duplicates)") }
-        let other = skipped - (blocked ?? 0) - (unsupported ?? 0) - (duplicates ?? 0)
-        if other > 0 { parts.append("其他跳过 \(other)") }
-        return parts.joined(separator: "，") + "。"
-    }
-}
-
 private struct SavedSubscription: Codable {
     let link: String
     let node: InternetNode
@@ -246,7 +214,7 @@ enum SubscriptionImport {
         let session = URLSession(configuration: config, delegate: SameOrigin(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url)
-        request.setValue(clash ? "Clash.Meta/1.19.35 Skydive/126" : "Shadowrocket/2.2.94 Skydive/126", forHTTPHeaderField: "User-Agent")
+        request.setValue(clash ? "Clash.Meta/1.19.35 Skydive/127" : "Shadowrocket/2.2.94 Skydive/127", forHTTPHeaderField: "User-Agent")
         let (stream, response) = try await session.bytes(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SubscriptionError.refused }
         guard response.expectedContentLength <= Int64(limit) else { throw SubscriptionError.tooLarge }
@@ -291,7 +259,9 @@ enum SubscriptionImport {
 }
 
 @Observable @MainActor final class SubscriptionBook {
-    var link = ""
+    var link = "" {
+        didSet { if oldValue != link { resetCheck() } }
+    }
     var clash = true
     var selected = ""
     private(set) var remember = !UserDefaults.standard.bool(forKey: "skydive.subscription.memoryOnly")
@@ -301,15 +271,16 @@ enum SubscriptionImport {
     var notice = ""
     private(set) var checkedID: String?
     private(set) var stage = ""
-    private(set) var review = ""
+    private(set) var review = ReviewMessages()
+    private(set) var unsavedBatch = false
     private var checkedAt: ContinuousClock.Instant?
     var verified: Bool {
         guard matches, let node = active, node.id == checkedID, let checkedAt else { return false }
         return checkedAt.duration(to: .now) < .seconds(90)
     }
 
-    func resetCheck() {
-        review = ""
+    func resetCheck(keepBatch: Bool = false) {
+        review.clear(keepBatch: keepBatch)
         checkedID = nil
         checkedAt = nil
     }
@@ -360,48 +331,64 @@ enum SubscriptionImport {
         } catch { notice = SubscriptionError.storage.localizedDescription }
     }
 
+    private func inspect(_ candidates: [InternetNode]) async throws -> LineReview {
+        stage = "正在核验证书，共 \(candidates.count) 条候选线路…"
+        let data = try JSONEncoder().encode(candidates.map(\.payload))
+        return try await LineCheck.run(data)
+    }
+
+    private func markVerified(_ node: InternetNode) {
+        checkedID = node.id
+        checkedAt = .now
+    }
+
     func update(automatic: Bool = false) async {
         guard !singleMode, let url = SubscriptionImport.url(link) else { notice = SubscriptionError.invalid.localizedDescription; return }
         stage = "正在下载订阅…"
         defer { stage = "" }
         resetCheck()
+        notice = ""
         do {
             var format = clash
             let result: SubscriptionList
+            var retried = false
             do {
                 result = try await SubscriptionImport.load(url, clash: format)
             } catch SubscriptionError.rejected(_, _) where automatic {
                 try Task.checkCancellation()
-                // One retry against the same origin, never an external converter.
                 stage = "正在识别另一种订阅格式…"
                 format.toggle()
+                retried = true
                 result = try await SubscriptionImport.load(url, clash: format)
             }
             try Task.checkCancellation()
             guard !singleMode, url == SubscriptionImport.url(link) else { return }
-            var choice = result.nodes.first { $0.id == selected } ?? result.nodes[0]
-            let checkTrojan = automatic && choice.kind == "trojan"
-            if checkTrojan {
-                let candidates = [choice] + result.nodes.filter { $0.kind == "trojan" && $0.id != choice.id }
-                let best = try await inspect(candidates)
-                try Task.checkCancellation()
-                guard !singleMode, url == SubscriptionImport.url(link) else { resetCheck(); return }
-                if let best { choice = best }
+            let plan = try await LineSearch.find(first: result, clash: format, selected: selected,
+                automatic: automatic, allowSecond: !retried, other: {
+                    guard !self.singleMode, url == SubscriptionImport.url(self.link) else { throw CancellationError() }
+                    self.stage = "首轮没有通过的线路，正在用同一链接复查另一种格式…"
+                    return try await SubscriptionImport.load(url, clash: !format)
+                }, test: { try await self.inspect($0) })
+            try Task.checkCancellation()
+            guard !singleMode, url == SubscriptionImport.url(link) else { return }
+            let list = plan.list
+            if remember && plan.maySave {
+                try LocalSecrets.save(SavedSubscription(link: url.absoluteString, node: plan.node, clash: plan.clash,
+                    rules: list.rules, ruleCount: list.ruleCount, skippedRules: list.skippedRules), key: "subscription")
             }
-            let maySave = !checkTrojan || checkedID == choice.id
-            if remember && maySave {
-                try LocalSecrets.save(SavedSubscription(link: url.absoluteString, node: choice, clash: format,
-                    rules: result.rules, ruleCount: result.ruleCount, skippedRules: result.skippedRules), key: "subscription")
-            }
-            clash = format
-            rules = result.rules
-            ruleCount = result.ruleCount
-            skippedRules = result.skippedRules
+            clash = plan.clash
+            rules = list.rules
+            ruleCount = list.ruleCount
+            skippedRules = list.skippedRules
             link = url.absoluteString
             savedLink = link
-            nodes = result.nodes
-            selected = choice.id
-            notice = result.summary + (maySave ? "" : "本次列表仅在本页保留，未覆盖已保存的订阅。")
+            nodes = list.nodes
+            selected = plan.node.id
+            unsavedBatch = !plan.maySave
+            if plan.verified { markVerified(plan.node) }
+            review.batch = plan.summary
+            let message = unsavedBatch ? "没有通过验证的线路。列表仅在本页保留，未覆盖已保存的订阅。" : ""
+            notice = list.summary + message
         } catch {
             resetCheck()
             notice = Task.isCancelled ? "已取消，原 VPN 保持不变。" :
@@ -409,39 +396,33 @@ enum SubscriptionImport {
         }
     }
 
-    private func inspect(_ candidates: [InternetNode]) async throws -> InternetNode? {
-        let chosen = Array(candidates.prefix(48))
-        stage = "正在验证 \(chosen.count) 条候选线路的证书…"
-        let data = try JSONEncoder().encode(chosen.map(\.payload))
-        let result = try await LineCheck.run(data)
-        try Task.checkCancellation()
-        guard result.results.count == chosen.count else { throw SubscriptionError.incompatible }
-        review = result.explanation
-        guard let index = result.verifiedIndex else { return nil }
-        let verified = chosen[index]
-        checkedID = verified.id
-        checkedAt = .now
-        return verified
-    }
-
     func checkCurrent(allowOthers: Bool) async {
         guard matches, let current = active, current.kind == "trojan" else { return }
-        resetCheck()
+        let batch = allowOthers && !singleMode && nodes.count > 1
+        resetCheck(keepBatch: true)
+        if batch { review.page = "" }
         defer { stage = "" }
         do {
-            let others = allowOthers && !singleMode ? nodes.filter { $0.kind == "trojan" && $0.id != current.id } : []
-            guard let best = try await inspect([current] + others) else { return }
-            try Task.checkCancellation()
-            guard matches, current.id == active?.id else { resetCheck(); return }
+            let others = batch ? nodes.filter { $0.kind == "trojan" && $0.id != current.id } : []
+            let candidates = Array(([current] + others).prefix(48))
+            let result = try await LineSearch.inspect(candidates, test: { try await self.inspect($0) })
+            guard matches, current.id == active?.id else { return }
+            if batch { review.page = result.explanation }
+            else { review.current = result.explanation }
+            guard let i = result.verifiedIndex else { return }
+            let best = candidates[i]
             if !singleMode {
                 if remember { try store(best) }
+                unsavedBatch = false
                 selected = best.id
                 notice = "已选择证书验证通过的线路。"
             }
+            markVerified(best)
         } catch {
-            resetCheck()
-            review = Task.isCancelled ? "检查已取消，原 VPN 保持不变。" :
+            resetCheck(keepBatch: true)
+            let text = Task.isCancelled ? "检查已取消，原 VPN 保持不变。" :
                 ((error as? SubscriptionError)?.localizedDescription ?? "线路检查未完成，原 VPN 保持不变。")
+            if batch { review.page = text } else { review.current = text }
         }
     }
 
@@ -454,7 +435,7 @@ enum SubscriptionImport {
         guard !singleMode else { return }
         do {
             if !value { try LocalSecrets.delete("subscription") }
-            else if let node = active { try store(node) }
+            else if !unsavedBatch, matches, let node = active { try store(node) }
             remember = value
             UserDefaults.standard.set(!value, forKey: "skydive.subscription.memoryOnly")
             notice = value ? "导入后保存在本机钥匙串。" : "已清除钥匙串中的订阅。关闭本页后需要重新导入。"
@@ -463,11 +444,11 @@ enum SubscriptionImport {
 
     func select(_ id: String) {
         guard !singleMode, matches, let choice = nodes.first(where: { $0.id == id }) else { return }
-        resetCheck()
+        resetCheck(keepBatch: true)
         do {
-            if remember { try store(choice) }
+            if remember && !unsavedBatch { try store(choice) }
             selected = id
-            notice = "节点已选择。需要手动开启才能生效。"
+            notice = unsavedBatch ? "已临时选择，尚未验证，未更新保存的节点。" : "节点已选择。需要手动开启才能生效。"
         } catch { notice = SubscriptionError.storage.localizedDescription }
     }
 
@@ -476,6 +457,7 @@ enum SubscriptionImport {
         do {
             try LocalSecrets.delete("subscription")
             nodes = []
+            unsavedBatch = false
             rules = Data("[]".utf8)
             ruleCount = 0
             skippedRules = 0
@@ -548,7 +530,7 @@ struct SubscriptionSection: View {
             if !downloading {
                 Button(book.matches ? "更新并优选线路" : "导入并优选线路") { update(true) }
                     .disabled(!editing || book.link.isEmpty)
-                Text("自动识别订阅，当前选择为 Trojan 时，最多核验 48 条候选线路，找到通过的就停止。只做证书握手，不发送节点密码，不切换 VPN。")
+                Text("Trojan 线路未通过时，会用同一订阅链接复查另一种格式。每种最多核验 48 条，找到通过的就停止。只做证书握手，不发送节点密码，不切换 VPN。")
                     .font(.footnote).foregroundStyle(.secondary)
                 DisclosureGroup("手动选择格式，只导入") {
                     Picker("订阅格式", selection: $book.clash) {
@@ -597,12 +579,31 @@ struct SubscriptionSection: View {
             }
             if !book.notice.isEmpty { Text(book.notice).foregroundStyle(.secondary) }
             if !external, book.matches, book.active?.kind == "trojan", !downloading {
-                if !book.review.isEmpty { Text(book.review) }
+                if !book.review.batch.isEmpty {
+                    Text("整批优选").font(.headline)
+                    Text(book.review.batch)
+                    if book.unsavedBatch && book.review.batch.contains("域名不匹配") {
+                        Text("请保留当前 VPN。连接时收到的证书无法证明对应的服务器名称，反复切换同一批节点通常无效。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if !book.review.page.isEmpty {
+                    Text("本页列表复查").font(.headline)
+                    Text(book.review.page)
+                }
+                if !book.review.current.isEmpty {
+                    Text("当前节点复查").font(.headline)
+                    Text(book.review.current)
+                }
                 if book.verified {
                     Button("预览切换到规则分流") { useVerified() }.disabled(!editing)
                 } else {
-                    Button(book.singleMode ? "检查此节点的证书" : "检查并优选已导入的线路", action: review)
+                    Button(book.singleMode || book.nodes.count == 1 ? "只检查当前节点" : "仅复查本页列表", action: review)
                         .disabled(!editing)
+                    if !book.singleMode && book.nodes.count == 1 {
+                        Text("当前只有 1 条。点上方「更新并优选线路」可检查整份订阅。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             }
         }

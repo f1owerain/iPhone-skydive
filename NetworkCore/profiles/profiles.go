@@ -127,6 +127,35 @@ func disablesName(k string) bool {
 	return strings.EqualFold(k, "disable-sni") || strings.EqualFold(k, "disableSNI")
 }
 
+// Resolve only the names declared by this profile. Never derive an identity
+// from a certificate, display name or a different subscription record.
+func nameField(k string) bool {
+	switch strings.ToLower(k) {
+	case "sni", "servername", "server-name", "peer":
+		return true
+	}
+	return false
+}
+
+func mergeName(name *string, v any) bool {
+	if v == nil {
+		return true
+	}
+	raw, ok := v.(string)
+	if !ok || !safe(raw) {
+		return false
+	}
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return true
+	}
+	if *name != "" && !strings.EqualFold(*name, value) {
+		return false
+	}
+	*name = strings.ToLower(value)
+	return true
+}
+
 func rejectsTLS(r Map) bool {
 	for k, v := range r {
 		if skipOption(k) || disablesName(k) {
@@ -187,6 +216,14 @@ func Clean(r Map) Map {
 	pwd := text(r["password"])
 	id := text(r["uuid"])
 	sni := first(text(r["sni"]), text(r["servername"]))
+	if kind == "trojan" {
+		sni = ""
+		for k, v := range r {
+			if nameField(k) && !mergeName(&sni, v) {
+				return nil
+			}
+		}
+	}
 	if !safe(pwd) || !safe(sni) || len(sni) > 253 || strings.ContainsAny(sni, "/ @") {
 		return nil
 	}
@@ -406,6 +443,19 @@ func uri(line string) Map {
 		return nil
 	}
 	r := Map{"type": kind, "name": first(u.Fragment, q.Get("remarks")), "server": u.Hostname(), "port": u.Port(), "sni": first(q.Get("sni"), q.Get("peer"), q.Get("host")), "client-fingerprint": q.Get("fp"), "flow": q.Get("flow"), "tls": truth(q.Get("tls")) || q.Get("security") == "tls" || q.Get("security") == "reality", "encryption": q.Get("encryption")}
+	if kind == "trojan" {
+		var name string
+		for k, values := range q {
+			if nameField(k) {
+				for _, v := range values {
+					if !mergeName(&name, v) {
+						return nil
+					}
+				}
+			}
+		}
+		r["sni"] = first(name, q.Get("host"))
+	}
 	if strict {
 		r["skip-cert-verify"] = true
 	}

@@ -109,6 +109,10 @@ struct LocalVPNView: View {
             #if SKYDIVE_EMBEDDED_VPN
             if action == .start {
                 guard editable, standardPeer, choice != .external else { return }
+                if choice.needsNode && !book.matches {
+                    message = "请先导入当前订阅或单节点。原 VPN 保持不变。"
+                    return
+                }
                 if choice.needsNode && book.active?.kind == "trojan" && !book.verified {
                     validateCurrent(preview: true)
                     return
@@ -282,6 +286,7 @@ struct LocalVPNView: View {
 
     private func updateBook(_ automatic: Bool) {
         guard editable, pending == nil else { return }
+        message = ""
         importing = true
         operation = Task { @MainActor in
             defer { operation = nil; importing = false }
@@ -291,6 +296,7 @@ struct LocalVPNView: View {
 
     private func validateCurrent(preview: Bool) {
         guard editable, pending == nil else { return }
+        message = ""
         importing = true
         operation = Task { @MainActor in
             await book.checkCurrent(allowOthers: !preview)
@@ -298,7 +304,6 @@ struct LocalVPNView: View {
             importing = false
             guard !Task.isCancelled, editable else { return }
             if preview && book.verified { request(.start) }
-            else if preview { message = book.review }
         }
     }
 
@@ -447,6 +452,17 @@ struct LocalVPNView: View {
         Form {
             if operation != nil && !downloading { ProgressView("正在处理…") }
             if !message.isEmpty { Section { Text(message) } }
+            #if SKYDIVE_EMBEDDED_VPN
+            if !importing && book.matches && !book.review.current.isEmpty && !book.verified {
+                Section("当前节点复查") {
+                    Text(book.review.current)
+                    if !book.review.batch.isEmpty {
+                        Text("这里只复查当前节点。整批结果保留在下方「节点导入」。")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            #endif
             Section {
                 Label(manualSwitch ? "允许本页手动切换" : "保留当前 VPN",
                       systemImage: manualSwitch ? "arrow.triangle.2.circlepath" : "lock.shield.fill")
